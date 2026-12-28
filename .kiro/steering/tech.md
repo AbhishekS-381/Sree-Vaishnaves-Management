@@ -11,10 +11,10 @@ inclusion: always
 - **Next.js 16** (App Router, React Server Components, **Server Actions**) + **React 19** + **TypeScript 5** (strict)
 - **Tailwind CSS v4** (`@tailwindcss/postcss`)
 - **Drizzle ORM** (beta) over **PostgreSQL**
-- Drivers: `@neondatabase/serverless` (Neon HTTP) in dev, `@netlify/database` (`drizzle-orm/netlify-db`) in production — selected by the `NETLIFY` env flag in `db/index.ts`
+- Driver: unified `postgres` (`postgres-js`) via `drizzle-orm/postgres-js` using `DATABASE_URL` in `db/index.ts`
 - **jose** (JWT), **bcryptjs** (hashing), **zod** (validation), **lucide-react** (icons), `clsx` + `tailwind-merge` (`cn()`)
 - **Vitest** (jsdom) unit tests, **Playwright** integration tests, **Husky** hooks
-- Deploy target: **Netlify**
+- Deploy target: **Railway** (always-on Node.js container + Railway Managed Postgres + Railway S3-compatible Object Storage)
 - Path alias: `@/* → ./src/*`
 
 ## The one non-negotiable architectural fact
@@ -107,7 +107,7 @@ npm run lint             # eslint
 
 ## Known gotchas (don't re-introduce / be aware)
 
-- Committed secrets in `netlify/database/migrations/` (plaintext admin + Postgres role password) — must be rotated; never add more.
+- Rotate any previously exposed bootstrap admin / database credentials and never commit plaintext secrets in migrations or seed files.
 - No password-complexity check at login.
 - `advances.json` and `daily_tally.json` are seeded but unused.
 - `deleteCategory` has leftover dead/incomplete code.

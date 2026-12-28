@@ -15,13 +15,13 @@ graph TD
     Browser["Browser / Next.js Client Components"]
     SA["Server Actions\n(src/app/actions/*.ts)"]
     DB["DB Layer\n(src/lib/db.ts)\nexports: db, withDbTransaction"]
-    IDX["db/index.ts\npostgres-js driver\nDATABASE_URL + AIVEN_CA_CERT"]
-    AIVEN["Aiven PostgreSQL\n(or local PostgreSQL for dev)"]
+    IDX["db/index.ts\npostgres-js driver\nDATABASE_URL"]
+    PG["PostgreSQL\n(Railway Managed Postgres or local dev)"]
 
     Browser -->|"useActionState / direct call"| SA
     SA -->|"db.select/insert/update/delete"| DB
     DB --> IDX
-    IDX --> AIVEN
+    IDX --> PG
 
     SA -->|"getSession()"| AUTH["src/app/actions/auth.ts\n(unchanged)"]
     SA -->|"requireBranchAccess()"| AUTH
@@ -35,7 +35,7 @@ graph TD
 |---|---|---|
 | 1 — Schema | `db/schema.ts` expands from 2 to 29 tables | New Drizzle table definitions + `drizzle-kit generate` migration SQL |
 | 2 — Code conversion | All action files + `src/lib/db.ts` + `src/lib/audit.ts` | Drizzle queries replace `readJSON`/`withTransaction` |
-| 3 — Driver simplification | `db/index.ts` reduced to single postgres-js driver; remove `@netlify/database` and `@neondatabase/serverless` packages | `DATABASE_URL` only; zero conditional driver branching |
+| 3 — Driver simplification | `db/index.ts` reduced to single postgres-js driver; remove legacy conditional driver packages | `DATABASE_URL` only; zero conditional driver branching |
 | 4 — Data migration | `scripts/migrate-from-json-store.ts` | One-shot backup + upsert script |
 
 ### What Does Not Change
@@ -52,7 +52,7 @@ graph TD
 - `logAction` call signature
 - `src/lib/rate-limit.ts` — already uses `db` directly from `db/index.ts`, unchanged
 - Branch-scoping enforcement pattern
-- No `NETLIFY` env flag handling anywhere in app code after cutover
+- No conditional hosting env flag handling anywhere in app code after cutover
 
 ---
 
@@ -758,7 +758,7 @@ Under `SERIALIZABLE`, if two transactions read the same count and both try to co
 
 ## Driver Selection (`db/index.ts`) — Single Driver Architecture
 
-After RDBMS cutover, `db/index.ts` is simplified to a single `postgres-js` driver. The Neon serverless path, Netlify DB path, and `NETLIFY` flag are removed entirely.
+After RDBMS cutover, `db/index.ts` is simplified to a single `postgres-js` driver. All legacy conditional driver paths are removed entirely.
 
 ```ts
 // db/index.ts
@@ -767,22 +767,22 @@ import { drizzle } from 'drizzle-orm/postgres-js'
 import * as schema from './schema'
 
 const DATABASE_URL = process.env.DATABASE_URL
-const AIVEN_CA_CERT = process.env.AIVEN_CA_CERT
 
 if (!DATABASE_URL) {
   throw new Error(
-    '[db] DATABASE_URL is not set. Set DATABASE_URL to your Aiven (or local) PostgreSQL connection string.'
+    '[db] DATABASE_URL is not set. Set DATABASE_URL to your Railway (or local) PostgreSQL connection string.'
   )
 }
 
+const isPrivate = DATABASE_URL.includes('.railway.internal')
+const ssl = isPrivate ? false : (DATABASE_URL.includes('sslmode=require') ? 'require' : false)
+
 const sql = postgres(DATABASE_URL, {
-  ssl: AIVEN_CA_CERT
-    ? { rejectUnauthorized: true, ca: AIVEN_CA_CERT }
-    : undefined,  // no SSL for local dev without AIVEN_CA_CERT
-  max: 2,              // serverless-safe pool size
-  idle_timeout: 20,    // release idle connections after 20 seconds
-  max_lifetime: 1800,  // recycle connections after 30 minutes
-  connect_timeout: 10, // fail fast if unreachable
+  ssl,
+  max: 10,             // dedicated pool size for single-instance service
+  idle_timeout: 60,    // keep warm for 60 seconds
+  max_lifetime: 1800,  // recycle connections every 30 minutes
+  connect_timeout: 5,  // fail fast if unreachable
   onnotice: () => {},  // suppress PostgreSQL NOTICE logs
 })
 
@@ -791,22 +791,22 @@ export const db = drizzle(sql, { schema })
 
 **Key properties:**
 - One connection string, one driver, zero conditional branching.
-- `AIVEN_CA_CERT` is optional — if not set (local dev against a non-Aiven Postgres), SSL is not configured. If set (Aiven production), strict certificate validation is enforced.
+- SSL is disabled for private `*.railway.internal` URLs and enabled (`'require'`) when `sslmode=require` is set.
 - Fail-fast: throwing at module initialization means Next.js terminates before serving a single request when `DATABASE_URL` is missing.
-- The `NETLIFY` flag, `@netlify/database`, and `@neondatabase/serverless` imports are removed from this file permanently after cutover.
+- All legacy driver imports are removed from this file permanently after cutover.
 
 ---
 
 ## Connection Pooling Strategy
 
-`postgres-js` maintains a persistent TCP connection pool. On Netlify serverless, each function invocation may spawn a new Node.js process. `max: 2` ensures at most 2 connections per process instance, keeping the total connection count manageable against Aiven's Developer plan (25 max connections).
+`postgres-js` maintains a persistent TCP connection pool. On Railway (always-on container), `max: 10` keeps dedicated warm connections available without risking connection exhaustion on managed Postgres.
 
 | Setting | Value | Rationale |
 |---|---|---|
-| `max` | 2 | Serverless-safe; 5 concurrent invocations = 10 connections max, well under Aiven's 25 limit |
-| `idle_timeout` | 20s | Releases connections promptly between serverless invocations |
+| `max` | 10 | Dedicated pool for single-instance always-on service |
+| `idle_timeout` | 60s | Keeps connections warm between requests |
 | `max_lifetime` | 1800s | Force-recycles connections every 30 min; prevents stale SSL sessions |
-| `connect_timeout` | 10s | Surface unreachable DB immediately rather than hanging a request |
+| `connect_timeout` | 5s | Surface unreachable DB immediately rather than hanging a request |
 
 **No PgBouncer required** at the 2-branch trial scale (peak ~10–20 concurrent connections). Revisit when scaling to 5 branches with persistent polling loads.
 
@@ -1496,13 +1496,8 @@ For transaction-wrapped operations, the `withDbTransaction` mock calls the callb
 A single SQL migration file adds all 27 new tables while leaving the existing `json_store` and `rate_limit` tables in place (the old tables are removed in a separate cleanup migration after all traffic is confirmed working on the new schema).
 
 ```
-netlify/database/migrations/
-  20260614143045_create_json_store_table/   # existing — untouched
-  20260614160000_create_admin_user.sql      # existing — untouched
-  20260614170000_seed_admin_app_user.sql    # existing — untouched (known plaintext issue)
-  20260615000000_rate_limit.sql             # existing — untouched
-  20260701000000_rdbms_schema.sql           # NEW — generated by drizzle-kit
-  20260702000000_drop_json_store.sql        # FUTURE — only after cutover confirmed
+drizzle/
+  <timestamp>_rdbms_schema/migration.sql   # NEW — generated by drizzle-kit
 ```
 
 Generate with:
@@ -1566,7 +1561,7 @@ import type { Config } from 'drizzle-kit'
 
 export default {
   schema: './db/schema.ts',
-  out: './netlify/database/migrations',
+  out: './drizzle',
   dialect: 'postgresql',
   dbCredentials: {
     url: process.env.DATABASE_URL || '',
@@ -1576,9 +1571,9 @@ export default {
 
 **Notes:**
 - `schema` points to `./db/schema.ts` — the single file containing all 29 table definitions.
-- `out` matches the existing migrations folder so generated `.sql` files land alongside the existing migration files.
-- `dbCredentials.url` reads from `DATABASE_URL`. For local dev, point `DATABASE_URL` at a local PostgreSQL instance. For Aiven, set `DATABASE_URL` to the Aiven connection string in your terminal before running `drizzle-kit generate`.
-- `drizzle-kit` generates `.sql` files, not `.ts`. The output migration is checked into the repo under `netlify/database/migrations/`.
+- `out` points to `./drizzle` where generated `.sql` migration files are stored.
+- `dbCredentials.url` reads from `DATABASE_URL`. For local dev, point `DATABASE_URL` at a local PostgreSQL instance. For production, set `DATABASE_URL` to the Railway PostgreSQL connection string in your terminal before running `drizzle-kit generate` / `migrate`.
+- `drizzle-kit` generates `.sql` files, not `.ts`. The output migration is checked into the repo under `drizzle/`.
 
 Generate the migration:
 
@@ -1636,7 +1631,7 @@ for (const [filename, table] of collectionTableMap) {
 
 If critical bugs are found within 48 hours of cutover:
 
-1. **Revert the code deployment** via Netlify deploy rollback (one click in the Netlify UI). The reverted code reads from `json_store`, which is still intact.
+1. **Revert the code deployment** via Railway deploy rollback (one click in the Railway UI). The reverted code reads from `json_store`, which is still intact.
 2. **No DB changes needed** — `json_store` data is preserved until `drop_json_store.sql` runs.
 3. The new RDBMS tables remain in the schema but are dormant until the next deployment attempt.
 
@@ -1686,7 +1681,6 @@ import { sql } from 'drizzle-orm'
 // ─── Phase 0: Env validation ──────────────────────────────────────
 const SOURCE_DATABASE_URL = process.env.SOURCE_DATABASE_URL
 const DATABASE_URL        = process.env.DATABASE_URL
-const AIVEN_CA_CERT       = process.env.AIVEN_CA_CERT
 
 if (!SOURCE_DATABASE_URL) {
   console.error('ERROR: SOURCE_DATABASE_URL is not set')
@@ -1827,9 +1821,11 @@ async function main() {
   console.log('Connecting to source database...')
   const sourceDb = drizzleNeon(neon(SOURCE_DATABASE_URL!), {})
 
-  console.log('Connecting to Aiven target database...')
+  console.log('Connecting to target PostgreSQL database...')
   const pgClient = postgres(DATABASE_URL!, {
-    ssl: AIVEN_CA_CERT ? { rejectUnauthorized: true, ca: AIVEN_CA_CERT } : undefined,
+    ssl: DATABASE_URL!.includes('.railway.internal')
+      ? false
+      : (DATABASE_URL!.includes('sslmode=require') ? 'require' : false),
     max: 1,
   })
   const targetDb = drizzlePg(pgClient, { schema })
@@ -1841,7 +1837,7 @@ async function main() {
   const bmiFilenames = await getBranchMenuItemsFilenames(sourceDb)
   // Already loaded during backup; just build the ordered list
 
-  console.log('\nPhase 2+3: Migrating to Aiven...')
+  console.log('\nPhase 2+3: Migrating to target PostgreSQL...')
 
   const migrators: CollectionMigrator<any>[] = [
     {
@@ -1902,7 +1898,7 @@ main().catch((e) => { console.error(e); process.exit(1) })
 
 ### Cutover Validation Script (`scripts/validate-migration.ts`)
 
-A separate lightweight script that verifies data completeness after cutover. It runs against the Aiven database only and does not touch the source database.
+A separate lightweight script that verifies data completeness after cutover. It runs against the target PostgreSQL database only and does not touch the source database.
 
 ```ts
 // scripts/validate-migration.ts
@@ -1913,7 +1909,6 @@ import * as schema from '../db/schema'
 import { sql } from 'drizzle-orm'
 
 const DATABASE_URL  = process.env.DATABASE_URL!
-const AIVEN_CA_CERT = process.env.AIVEN_CA_CERT!
 
 if (!DATABASE_URL) {
   console.error('ERROR: DATABASE_URL is required')
@@ -1921,7 +1916,9 @@ if (!DATABASE_URL) {
 }
 
 const pgClient = postgres(DATABASE_URL, {
-  ssl: AIVEN_CA_CERT ? { rejectUnauthorized: true, ca: AIVEN_CA_CERT } : undefined,
+  ssl: DATABASE_URL.includes('.railway.internal')
+    ? false
+    : (DATABASE_URL.includes('sslmode=require') ? 'require' : false),
   max: 1,
 })
 const db = drizzle(pgClient, { schema })
@@ -2022,14 +2019,13 @@ migration-backup/
 
 | Variable | Purpose | Required When |
 |---|---|---|
-| `DATABASE_URL` | Aiven (or local) PostgreSQL connection string | Always — all environments |
-| `AIVEN_CA_CERT` | Aiven CA certificate PEM content | Production (Aiven) only; omit for local dev |
-| `SOURCE_DATABASE_URL` | Source Netlify/Neon DB URL for the migration script only | Migration run only |
+| `DATABASE_URL` | Railway (or local) PostgreSQL connection string | Always — all environments |
+| `SOURCE_DATABASE_URL` | Source database URL for the migration script only | Migration run only |
 | `ADMIN_PASSWORD` | Plaintext admin password; bcrypt-hashed in seed script | Initial DB seed only |
 
-> **Security note**: The existing `netlify/database/migrations/20260614170000_seed_admin_app_user.sql` migration contains a plaintext password — this is a known issue. The rewritten `db/seed.ts` reads the password from `ADMIN_PASSWORD` env var and hashes it with bcrypt before inserting. Never hardcode passwords in seed files or migration SQL.
+> **Security note**: Any legacy bootstrap admin migration password must be rotated. The rewritten `db/seed.ts` reads the password from `ADMIN_PASSWORD` env var and hashes it with bcrypt before inserting. Never hardcode passwords in seed files or migration SQL.
 
-All connection credentials must be stored in environment variables — never committed to the repository. Rotate the existing plaintext password in `netlify/database/migrations/20260614170000_seed_admin_app_user.sql` before production Aiven cutover.
+All connection credentials must be stored in environment variables — never committed to the repository.
 
 ---
 
@@ -2166,11 +2162,11 @@ export async function logAction(
 
 ### `scripts/migrate-from-json-store.ts` — Migration Script
 
-**Responsibility**: One-shot script that reads all data from the source `json_store`, writes backups to disk, and upserts into the new Aiven schema.
+**Responsibility**: One-shot script that reads all data from the source `json_store`, writes backups to disk, and upserts into the target PostgreSQL schema.
 
-**Interface**: CLI — no exported functions. Invoked via `npm run db:migrate` or `npx ts-node`.
+**Interface**: CLI — no exported functions. Invoked via `npm run db:json-migrate`.
 
-**Environment inputs**: `SOURCE_DATABASE_URL`, `DATABASE_URL`, `AIVEN_CA_CERT`
+**Environment inputs**: `SOURCE_DATABASE_URL`, `DATABASE_URL`
 
 **Outputs**: `migration-backup/*.json` files; console summary; exit code 0 (success) or 1 (partial failure)
 

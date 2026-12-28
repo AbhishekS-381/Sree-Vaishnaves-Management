@@ -55,6 +55,16 @@ export function useMenuResolver(args: {
   const now = args.now ?? new Date()
   const nowKey = Math.floor(now.getTime() / 60000) // re-resolve at most once a minute
 
+  /** Scope branch overrides to the currently selected branch. */
+  const scopedBranchCategories = useMemo(
+    () => branchCategories.filter(b => !b.branchId || b.branchId === selectedBranch),
+    [branchCategories, selectedBranch]
+  )
+  const scopedBranchMappings = useMemo(
+    () => branchMenuItems.filter(m => !m.branchId || m.branchId === selectedBranch),
+    [branchMenuItems, selectedBranch]
+  )
+
   /** Categories with this branch's availability applied, in display order. */
   const enrichedCategories = useMemo(() => {
     return sortItems(
@@ -62,28 +72,26 @@ export function useMenuResolver(args: {
         .filter(c => c.isActive !== false)
         .map(c => ({
           ...c,
-          isAvailable: branchCategories.find(b => b.categoryId === c.id)?.isAvailable ?? true,
+          isAvailable: scopedBranchCategories.find(b => b.categoryId === c.id)?.isAvailable ?? true,
         }))
     )
-  }, [categories, branchCategories])
+  }, [categories, scopedBranchCategories])
 
   /** Every active item resolved for the selected branch. */
   const resolvedItems: ResolvedItem[] = useMemo(() => {
-    const scopedMappings = branchMenuItems
-    const scopedCategories = branchCategories
     return menu
       .filter(m => m.isActive !== false)
       .map(item =>
         resolveItemForBranch({
           item,
           variants,
-          branchMappings: scopedMappings,
-          branchCategories: scopedCategories,
+          branchMappings: scopedBranchMappings,
+          branchCategories: scopedBranchCategories,
           now,
         })
       )
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [menu, variants, branchMenuItems, branchCategories, selectedBranch, nowKey])
+  }, [menu, variants, scopedBranchMappings, scopedBranchCategories, nowKey])
 
   /** Soft-deleted items, for the Archive tab. */
   const archivedItems = useMemo(

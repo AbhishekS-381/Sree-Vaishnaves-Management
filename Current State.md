@@ -7,7 +7,7 @@
 ## Tech Stack
 - **Next.js 16** (App Router, Server Actions) + **React 19** + **TypeScript 5**
 - **Tailwind CSS v4**
-- **Drizzle ORM** over PostgreSQL — Neon HTTP driver in dev, native Netlify DB in production
+- **Drizzle ORM** over PostgreSQL — single unified `postgres-js` driver via `DATABASE_URL` (Railway Managed Postgres)
 - **Persistence:** JSON-blob store (`json_store` table, one row per collection) + `rate_limit` table
 - **Auth:** jose JWT (2h, HS256) in an HttpOnly cookie; bcrypt password hashing; Zod validation
 - **Testing:** Vitest (unit) + Playwright (integration); Husky git hooks
@@ -58,7 +58,7 @@ Results from actually running the toolchain (`npm install` → test → coverage
 | Production server | `next start` | ✅ **PASS** — boots in ~230 ms. Verified: `/` → 200, `/management/*` → 307 → `/management/login`, `/management/login` → 200, unknown path → 404, static assets ungated, all security headers present. |
 
 ### Required environment
-`JWT_SECRET` **must** be set or login fails at runtime (`signToken` throws and the `login` action has no catch around it). It was missing from the local `.env` and has been added for development; production supplies its own via Netlify env vars. `DATABASE_URL` is also required.
+`JWT_SECRET` **must** be set or login fails at runtime (`signToken` throws and the `login` action has no catch around it). It was missing from the local `.env` and has been added for development; production supplies its own via Railway env vars. `DATABASE_URL` is also required.
 
 > Note: a transient Neon `ConnectTimeoutError` was observed during one build while collecting page data. `readJSON` catches it and returns `[]`, so the build still succeeded — but be aware this design means a DB outage renders **empty** pages rather than an error state.
 

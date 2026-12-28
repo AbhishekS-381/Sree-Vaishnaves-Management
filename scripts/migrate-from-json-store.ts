@@ -24,8 +24,7 @@ function validateEnv() {
     process.exit(1);
   }
 
-  const aivenCert = process.env.AIVEN_CA_CERT;
-  return { sourceUrl, targetUrl, aivenCert };
+  return { sourceUrl, targetUrl };
 }
 
 function parseDate(val: any): Date | null {
@@ -35,12 +34,14 @@ function parseDate(val: any): Date | null {
 }
 
 export async function runMigration(): Promise<boolean> {
-  const { sourceUrl, targetUrl, aivenCert } = validateEnv();
+  const { sourceUrl, targetUrl } = validateEnv();
 
-  const sourceSsl = aivenCert
-    ? { rejectUnauthorized: true, ca: aivenCert }
-    : (sourceUrl.includes('sslmode=require') || sourceUrl.includes('netlify.com') || sourceUrl.includes('neon.tech') ? 'require' : undefined);
-  const targetSsl = targetUrl.includes('sslmode=require') ? 'require' : false;
+  const sourceSsl = sourceUrl.includes('.railway.internal')
+    ? false
+    : (sourceUrl.includes('sslmode=require') ? 'require' : false);
+  const targetSsl = targetUrl.includes('.railway.internal')
+    ? false
+    : (targetUrl.includes('sslmode=require') ? 'require' : false);
 
   const sourceSql = postgres(sourceUrl, {
     ssl: sourceSsl,

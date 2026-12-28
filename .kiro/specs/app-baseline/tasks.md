@@ -44,7 +44,7 @@ All modules in the baseline are implemented and covered by the documentation set
 
 These are known gaps captured from the code (see also root `To Do.md`). They are candidates for their own feature specs, not part of the baseline definition:
 
-- [ ] Rotate & remove committed credentials in `netlify/database/migrations/`; re-seed admin as a bcrypt hash.
+- [ ] Rotate & remove any legacy committed bootstrap credentials; seed admin as a bcrypt hash via `ADMIN_PASSWORD`.
 - [ ] Add password-complexity enforcement.
 - [ ] Decide rate-limiter behavior under DB failure (currently fails open).
 - [ ] Revisit JSON-blob write concurrency for any write-heavy additions.

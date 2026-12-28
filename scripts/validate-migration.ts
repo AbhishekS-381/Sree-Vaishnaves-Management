@@ -46,11 +46,12 @@ export async function runValidation(): Promise<boolean> {
     return false;
   }
 
-  const aivenCert = process.env.AIVEN_CA_CERT;
-  const sourceSsl = aivenCert
-    ? { rejectUnauthorized: true, ca: aivenCert }
-    : (sourceDbUrl.includes('sslmode=require') || sourceDbUrl.includes('netlify.com') || sourceDbUrl.includes('neon.tech') ? 'require' : undefined);
-  const targetSsl = targetDbUrl.includes('sslmode=require') ? 'require' : false;
+  const sourceSsl = sourceDbUrl.includes('.railway.internal')
+    ? false
+    : (sourceDbUrl.includes('sslmode=require') ? 'require' : false);
+  const targetSsl = targetDbUrl.includes('.railway.internal')
+    ? false
+    : (targetDbUrl.includes('sslmode=require') ? 'require' : false);
 
   const sourceSql = postgres(sourceDbUrl, {
     ssl: sourceSsl,

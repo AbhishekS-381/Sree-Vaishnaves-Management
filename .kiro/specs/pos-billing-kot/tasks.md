@@ -445,7 +445,7 @@ Each epic produces runnable, wired-up code before the next begins. No orphaned c
 - `cashTendered` is validated but never persisted; `changeDue` is returned in the `recordPayment` success payload and displayed on the client only.
 - The `billing` role can generate a bill for an `open` order (Req 14.5) — the `generateBill` action already allows `billing` via `canGenerateBill`.
 - Each property-based test file must tag every `it` block with its property number and feature name for traceability.
-- Playwright integration tests should use a test-specific Neon branch or the local `.netlify/db` instance; never run against production.
+- Playwright integration tests should use a dedicated test PostgreSQL instance or branch; never run against production.
 
 ## Task Dependency Graph
 

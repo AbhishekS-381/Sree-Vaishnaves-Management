@@ -9,7 +9,7 @@ A restaurant management platform for the Sree Vaishnaves vegetarian restaurant b
 
 - **Server Actions, not REST.** All server logic lives in `src/app/actions/*.ts` (`'use server'`) and is called directly from React components. There is no `/api` layer.
 - **JSON-blob store.** State is persisted as JSON arrays in a single PostgreSQL table `json_store` (one row per collection), plus a `rate_limit` table. Access goes through `src/lib/db.ts` (`readJSON` / `writeJSON` / `withTransaction`, guarded by an in-process per-file mutex).
-- **Drizzle ORM** with a driver switch: Neon HTTP in dev, native Netlify DB in production (selected by the `NETLIFY` env flag).
+- **Drizzle ORM** over PostgreSQL using a single unified `postgres-js` driver (`DATABASE_URL`).
 - **Auth:** Server-Action login → bcrypt check → 2-hour HS256 JWT (jose) in an `HttpOnly`, `SameSite=strict` cookie; `src/proxy.ts` gates `/management/*`.
 
 ## Roles
@@ -65,7 +65,7 @@ SECURE_COOKIE=false               # allow non-secure cookie outside production
 
 ## Deployment
 
-Targets **Netlify**. Migrations under `netlify/database/migrations/` create `json_store` and `rate_limit`; `db:seed` populates default master data and the seeded owner user.
+Targets **Railway** (always-on Node.js container + Railway Managed Postgres + Railway Object Storage). Drizzle migrations under `drizzle/` create all tables including `rate_limit`; `npm run db:drizzle-migrate` applies them and `npm run db:seed` populates default master data and the seeded owner user.
 
 > **Security note:** the SQL migrations currently commit a plaintext bootstrap admin password and a hardcoded Postgres role password. Rotate these and remove them from source control before any real deployment, and set a strong `JWT_SECRET`.
 

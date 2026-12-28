@@ -11,11 +11,11 @@
 - **TypeScript 5** (strict), path alias `@/* → ./src/*`
 - **Tailwind CSS v4** (via `@tailwindcss/postcss`)
 - **Drizzle ORM** targeting PostgreSQL (27 normalized relational tables in `db/schema.ts`)
-- **Database driver:** Single unified `postgres` (`postgres-js`) client via `drizzle-orm/postgres-js` in `db/index.ts` connecting via `DATABASE_URL` (with optional strict SSL verification via `AIVEN_CA_CERT`). No separate Neon HTTP vs Netlify driver branching.
+- **Database driver:** Single unified `postgres` (`postgres-js`) client via `drizzle-orm/postgres-js` in `db/index.ts` connecting via `DATABASE_URL` (SSL disabled for `*.railway.internal` private URLs; `'require'` when `sslmode=require` is set).
 - **jose** for JWT sign/verify, **bcryptjs** for password hashing, **zod** for validation
 - **lucide-react** icons, `clsx` + `tailwind-merge` (`cn()` helper)
 - **Testing:** Vitest (jsdom) for unit tests (1,350 tests passing across 85 suites), Playwright for integration; Husky git hooks
-- **Deployment target:** Netlify with PostgreSQL (Aiven, Neon, Supabase, or Netlify DB)
+- **Deployment target:** Railway (always-on Node.js container + Railway Managed PostgreSQL + Railway Object Storage)
 
 There is **no REST/HTTP API layer**. There are no controllers, no `/api/v1` routes, and no Bearer-token auth. All server logic runs as Server Actions invoked directly by components.
 
@@ -31,11 +31,12 @@ import postgres from "postgres";
 import { drizzle } from "drizzle-orm/postgres-js";
 import * as schema from "./schema";
 
-const connectionString = process.env.DATABASE_URL;
-const caCert = process.env.AIVEN_CA_CERT;
+const DATABASE_URL = process.env.DATABASE_URL!;
+const isPrivate = DATABASE_URL.includes(".railway.internal");
+const ssl = isPrivate ? false : (DATABASE_URL.includes("sslmode=require") ? "require" : false);
 
-const client = postgres(connectionString, {
-  ssl: caCert ? { ca: caCert, rejectUnauthorized: true } : "prefer",
+const client = postgres(DATABASE_URL, {
+  ssl,
   max: 10,
 });
 
@@ -90,7 +91,7 @@ Auth is built entirely on Server Actions in `src/app/actions/auth.ts`:
     schema.ts           # 27 normalized relational tables + rate_limit
     seed.ts, seed-data.ts
   scripts/              # migrate-from-json-store.ts, validate-migration.ts
-  netlify/database/migrations/   # Drizzle schema migrations
+  drizzle/                       # Drizzle schema migrations
   src/
     proxy.ts            # session gate & POS route-locking for /management/*
     app/
@@ -199,9 +200,9 @@ DATABASE_URL=postgres://...
 JWT_SECRET=<long-random-string>
 
 # Optional
-AIVEN_CA_CERT="-----BEGIN CERTIFICATE-----\n..." # Strict SSL CA certificate
 ADMIN_PASSWORD=...                               # Custom bootstrap admin password
 SECURE_COOKIE=false                              # set to 'false' to allow non-secure cookie outside production
+PORT=3000                                        # Container port (injected by Railway in production)
 NODE_ENV=production|development
 ```
 

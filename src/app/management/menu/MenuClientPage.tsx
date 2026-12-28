@@ -133,11 +133,12 @@ export default function MenuClientPage({
 
   const effectiveBranchMenuItems = useMemo(() => {
     return branchMenuItems.map(row => {
+      if (row.branchId && row.branchId !== selectedBranch) return row
       const key = `${row.menuItemId}:${row.variantId ?? ''}`
       const patch = optimistic[key]
       return patch ? { ...row, ...patch } : row
     })
-  }, [branchMenuItems, optimistic])
+  }, [branchMenuItems, optimistic, selectedBranch])
 
   const effectiveBranchCategories = useMemo(() => {
     if (Object.keys(categoryOptimistic).length === 0) {

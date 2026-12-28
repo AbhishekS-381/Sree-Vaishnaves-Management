@@ -49,7 +49,7 @@ There are no third-party service integrations. No external APIs are called for b
 
 **Layer 2 — Server Actions (`src/app/actions/*.ts`).** All business rules, authorization, validation (Zod), and persistence orchestration live here. This is where salary is computed, day-end locks are enforced, POS KOT deltas are fired, split payments are validated, and branch scoping is applied.
 
-**Layer 3 — Persistence (`db/schema.ts`, `db/index.ts`, `src/lib/db.ts` over PostgreSQL).** A fully normalized relational database: 27 PostgreSQL tables defined in Drizzle ORM, plus a `rate_limit` table. Access is via typed Drizzle queries and atomic ACID transactions via `withDbTransaction<T>`. Connections are managed through a unified `postgres-js` client using `DATABASE_URL` (with optional strict SSL verification via `AIVEN_CA_CERT`).
+**Layer 3 — Persistence (`db/schema.ts`, `db/index.ts`, `src/lib/db.ts` over PostgreSQL).** A fully normalized relational database: 27 PostgreSQL tables defined in Drizzle ORM, plus a `rate_limit` table. Access is via typed Drizzle queries and atomic ACID transactions via `withDbTransaction<T>`. Connections are managed through a unified `postgres-js` client using `DATABASE_URL` (SSL disabled for private `*.railway.internal` URLs; `'require'` when `sslmode=require` is present).
 
 ---
 
@@ -168,10 +168,10 @@ Generate bills / Settle payments    ✓      ✓      own       ✗         ✗ 
 
 # Part 6 — Deployment & Environments
 
-- **Target:** Netlify with PostgreSQL (Aiven, Neon, Supabase, or Netlify DB). Single unified `postgres-js` client selected via `DATABASE_URL` (with optional `AIVEN_CA_CERT` for strict SSL verification).
-- **Migrations:** Drizzle ORM schema migrations in `netlify/database/migrations/` and `scripts/migrate-from-json-store.ts`.
-- **Seeding:** `npm run db:seed` (also run during build) idempotently upserts default departments, roles, categories, branches, global config, and the seeded admin/owner users.
-- **Required env:** `JWT_SECRET` (app throws without it), `DATABASE_URL`. Optional: `AIVEN_CA_CERT`, `ADMIN_PASSWORD`, `SECURE_COOKIE`, `NODE_ENV`.
+- **Target:** Railway (always-on Node.js container with Railway Managed PostgreSQL and S3-compatible Object Storage). Single unified `postgres-js` client configured via `DATABASE_URL`.
+- **Migrations:** Drizzle ORM schema migrations in `drizzle/` (`npm run db:drizzle-migrate`) and legacy data script `scripts/migrate-from-json-store.ts`.
+- **Seeding:** `npm run db:seed` idempotently upserts default departments, roles, categories, branches, global config, and the seeded admin/owner users.
+- **Required env:** `JWT_SECRET` (app throws without it), `DATABASE_URL`. Optional: `ADMIN_PASSWORD`, `SECURE_COOKIE`, `PORT`, `NODE_ENV`, and `S3_*` for object storage.
 
 ---
 

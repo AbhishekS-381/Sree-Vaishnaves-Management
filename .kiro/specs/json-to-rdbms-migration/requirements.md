@@ -2,7 +2,7 @@
 
 ## Introduction
 
-This feature replaces the Sree Vaishnaves Management application's current JSON blob store (a single PostgreSQL table `json_store(filename, data text)` holding all collections as serialized JSON arrays) with a fully normalized relational PostgreSQL schema using Drizzle ORM. Every collection — POS/KOT/Billing, Staff, Attendance, Payroll, EOD, Expenses, Vendors, Inventory, Menu, Branches, Settings, and Audit Logs — gains its own typed SQL table with indexes and referential integrity enforced in code (not via SQL foreign keys, to preserve the existing logical-relationship pattern). All Next.js Server Actions are rewritten to use Drizzle queries while preserving the existing action contract shape, branch-scoping rules, soft-delete conventions, and behavioral invariants exactly. A final phase migrates to Aiven PostgreSQL using a single `postgres-js` driver and `DATABASE_URL` connection string (replacing the prior tri-driver architecture), then runs a one-shot data migration script to move live data.
+This feature replaces the Sree Vaishnaves Management application's current JSON blob store (a single PostgreSQL table `json_store(filename, data text)` holding all collections as serialized JSON arrays) with a fully normalized relational PostgreSQL schema using Drizzle ORM. Every collection — POS/KOT/Billing, Staff, Attendance, Payroll, EOD, Expenses, Vendors, Inventory, Menu, Branches, Settings, and Audit Logs — gains its own typed SQL table with indexes and referential integrity enforced in code (not via SQL foreign keys, to preserve the existing logical-relationship pattern). All Next.js Server Actions are rewritten to use Drizzle queries while preserving the existing action contract shape, branch-scoping rules, soft-delete conventions, and behavioral invariants exactly. A final phase migrates to managed PostgreSQL using a single `postgres-js` driver and `DATABASE_URL` connection string (replacing the prior multi-driver architecture), then runs a one-shot data migration script to move live data.
 
 ## Glossary
 
@@ -18,7 +18,7 @@ This feature replaces the Sree Vaishnaves Management application's current JSON 
 - **Hard_Delete**: Physical row removal from the database.
 - **IST_Date**: A date string in `YYYY-MM-DD` format derived using `Asia/Kolkata` timezone (`new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })`).
 - **Integer_Rupees**: All monetary amounts stored and validated as integer rupees (no decimals).
-- **Aiven**: The PostgreSQL service used for all environments (local dev via `DATABASE_URL`, production via `DATABASE_URL` + `AIVEN_CA_CERT`). No per-environment driver switching exists after RDBMS cutover.
+- **PostgreSQL**: The relational database service used for all environments via `DATABASE_URL` (Railway Managed PostgreSQL in production, local PostgreSQL in dev). No per-environment driver switching exists after RDBMS cutover.
 - **Migration_Script**: The one-shot TypeScript script at `scripts/migrate-from-json-store.ts` that exports the live JSON_Store, transforms it, and inserts into the RDBMS_Schema.
 - **POS**: Point-of-Sale subsystem covering tables, orders, KOTs, and billing.
 - **`pk`**: The `bigserial` surrogate primary key column present on every new RDBMS table. Used as the conflict target for rolling-cap DELETE operations (audit logs, price history) because integer primary key lookups are O(1) vs O(log n) for varchar.
@@ -49,7 +49,7 @@ This feature replaces the Sree Vaishnaves Management application's current JSON 
 5. THE RDBMS_Schema SHALL add a `bigserial` or `bigint` surrogate primary key on every table that currently uses a string `id` field, retaining the application-level string id in a `varchar` column with a unique constraint.
 6. THE RDBMS_Schema SHALL define indexes on the most common query predicates: `branch_id` on every branch-scoped table (`staff`, `attendance`, `payroll`, `eod`, `expenses`, `inventory`, `stock_adjustments`, `vendors`, `pos_tables`, `pos_orders`, `pos_kots`, `staff_requirements`); `date` on `attendance`, `eod`, `expenses`, `stock_adjustments`, `pos_orders`; `(month, year, staff_id)` composite index on `payroll`; `staff_id` on `attendance`; `menu_item_id` on `branch_menu_items`, `menu_item_variants`, `menu_price_history`; `order_id` on `pos_kots`; `status` on `pos_orders`.
 7. THE RDBMS_Schema SHALL be written in `db/schema.ts` and exported so that all Action_Files can import table definitions directly.
-8. THE RDBMS_Schema SHALL include Drizzle migration files generated via `drizzle-kit generate`, stored in `netlify/database/migrations/` alongside existing migrations.
+8. THE RDBMS_Schema SHALL include Drizzle migration files generated via `drizzle-kit generate`, stored in `drizzle/`.
 9. WHERE a collection uses soft-delete (branches, departments, roles, staff, menu_items, menu_categories, menu_item_variants, inventory, pos_tables, users, categories), THE RDBMS_Schema SHALL include `is_active boolean NOT NULL DEFAULT true` and `deleted_at timestamp` columns.
 10. WHEN a collection field is typed as `string` in TypeScript, THE RDBMS_Schema SHALL set the `varchar` length to match the maximum length constraint in the corresponding Zod schema for that field; WHERE no Zod constraint exists, the default SHALL be `varchar(255)`. WHEN a collection field is typed as an ISO timestamp string (`createdAt`, `updatedAt`, `deletedAt`, `firedAt`, `paidAt`), THE RDBMS_Schema SHALL use `timestamptz` instead of `varchar`.
 11. WHEN a collection field is marked optional in its TypeScript type (`field?: Type`), THE RDBMS_Schema SHALL define the corresponding column as nullable.
@@ -65,7 +65,7 @@ This feature replaces the Sree Vaishnaves Management application's current JSON 
 1. THE DB_Layer SHALL remove `readJSON`, `writeJSON`, `withTransaction`, `DB_FILES`, `branchMenuItemsFile`, `readBranchMenuItems`, and `withBranchMenuTransaction` exports after all Action_Files have been migrated.
 2. THE DB_Layer SHALL expose the Drizzle `db` client instance for direct use in Action_Files.
 3. WHEN an Action_File needs to run multiple related mutations atomically, THE DB_Layer SHALL provide a `withDbTransaction<T>(callback, options?)` helper that wraps the callback in a Drizzle `db.transaction()` call and returns the callback result. THE `options` parameter SHALL accept an optional `isolationLevel` field with values `'read committed'`, `'repeatable read'`, or `'serializable'`, which SHALL be forwarded to `db.transaction()`. WHERE no `isolationLevel` is specified, the database default (`READ COMMITTED`) SHALL be used.
-4. THE DB_Layer SHALL use a single `postgres` (postgres-js) driver initialized from the `DATABASE_URL` environment variable. IF `DATABASE_URL` is not set at startup, THE DB_Layer SHALL throw an error and terminate the process. There SHALL be no Netlify DB driver path, no Neon serverless driver path, and no `NETLIFY` environment flag logic in `db/index.ts` after the RDBMS migration is complete.
+4. THE DB_Layer SHALL use a single `postgres` (postgres-js) driver initialized from the `DATABASE_URL` environment variable. IF `DATABASE_URL` is not set at startup, THE DB_Layer SHALL throw an error and terminate the process. There SHALL be no legacy conditional driver paths or platform flag logic in `db/index.ts` after the RDBMS migration is complete.
 5. IF a database query throws, THEN THE DB_Layer SHALL re-throw the error so that the calling Action_File can catch it and return `{ error: 'Transaction failed' }`.
 6. THE DB_Layer SHALL export the Drizzle table definitions re-exported from `db/schema.ts` so that Action_Files need only import from `@/lib/db`.
 
@@ -202,32 +202,32 @@ This feature replaces the Sree Vaishnaves Management application's current JSON 
 
 ---
 
-### Requirement 11: Aiven PostgreSQL — Single Driver Architecture
+### Requirement 11: Managed PostgreSQL — Single Driver Architecture
 
-**User Story:** As a developer, I want `db/index.ts` simplified to a single postgres-js driver pointed at Aiven via `DATABASE_URL`, so that the connection logic is trivial, testable, and carries no legacy driver branches after RDBMS cutover.
+**User Story:** As a developer, I want `db/index.ts` simplified to a single postgres-js driver pointed at PostgreSQL via `DATABASE_URL`, so that the connection logic is trivial, testable, and carries no legacy driver branches after RDBMS cutover.
 
 #### Acceptance Criteria
 
 1. THE DB_Layer SHALL read the `DATABASE_URL` environment variable at startup. IF `DATABASE_URL` is not set, THE DB_Layer SHALL throw an error synchronously so that the Next.js process terminates immediately before serving any requests.
 2. THE DB_Layer SHALL initialize the Drizzle client using the `postgres` (postgres-js) driver with `DATABASE_URL` as the connection string.
-3. THE DB_Layer SHALL configure the postgres driver with `ssl: { rejectUnauthorized: true, ca: process.env.AIVEN_CA_CERT }` when `AIVEN_CA_CERT` is set. IF `DATABASE_URL` is set but `AIVEN_CA_CERT` is not set, THE DB_Layer SHALL connect without a custom CA certificate (allowing local development against a non-Aiven PostgreSQL instance without SSL).
-4. THE DB_Layer SHALL configure connection pool settings: `max: 2` (serverless-safe), `idle_timeout: 20` (seconds), `max_lifetime: 1800` (seconds), `connect_timeout: 10` (seconds).
-5. THE DB_Layer SHALL NOT contain any reference to `@netlify/database`, `drizzle-orm/netlify-db`, `@neondatabase/serverless`, `drizzle-orm/neon-http`, or the `NETLIFY` environment flag after the RDBMS migration is complete.
-6. THE DB_Layer SHALL NOT expose `DATABASE_URL` or `AIVEN_CA_CERT` in any log, error message, or HTTP response.
+3. THE DB_Layer SHALL disable SSL for private `*.railway.internal` URLs and enable `ssl: 'require'` when `DATABASE_URL` includes `sslmode=require`.
+4. THE DB_Layer SHALL configure connection pool settings: `max: 10`, `idle_timeout: 60` (seconds), `max_lifetime: 1800` (seconds), `connect_timeout: 5` (seconds).
+5. THE DB_Layer SHALL NOT contain any legacy conditional driver imports or platform environment flags after the RDBMS migration is complete.
+6. THE DB_Layer SHALL NOT expose `DATABASE_URL` in any log, error message, or HTTP response.
 7. IF the postgres driver cannot establish a connection during synchronous module initialization, THE DB_Layer SHALL throw the error synchronously so that the Next.js process fails immediately at startup before serving any requests.
 
 ---
 
 ### Requirement 12: Data Migration Script
 
-**User Story:** As a developer, I want a one-shot migration script that exports data from the current live database, saves a local backup, and imports it into the new Aiven RDBMS schema, so that no data is lost during the cutover.
+**User Story:** As a developer, I want a one-shot migration script that exports data from the current live database, saves a local backup, and imports it into the new PostgreSQL RDBMS schema, so that no data is lost during the cutover.
 
 #### Acceptance Criteria
 
-1. WHEN the Migration_Script is invoked, THE Migration_Script SHALL read the `SOURCE_DATABASE_URL` environment variable (pointing to the current Neon/Netlify database). IF `SOURCE_DATABASE_URL` is not set, THE Migration_Script SHALL print an error to stderr and exit with code 1 before connecting to any database. IF `DATABASE_URL` is not set, THE Migration_Script SHALL print an error to stderr and exit with code 1.
+1. WHEN the Migration_Script is invoked, THE Migration_Script SHALL read the `SOURCE_DATABASE_URL` environment variable (pointing to the source database). IF `SOURCE_DATABASE_URL` is not set, THE Migration_Script SHALL print an error to stderr and exit with code 1 before connecting to any database. IF `DATABASE_URL` is not set, THE Migration_Script SHALL print an error to stderr and exit with code 1.
 2. THE Migration_Script SHALL parse each `json_store` row's `data` field as a JSON array. THE Migration_Script SHALL create the `migration-backup/` directory if it does not exist, then write each parsed array as a UTF-8 JSON file at `migration-backup/{filename}` (one file per `json_store` row), overwriting any existing backup file with the same name.
 3. THE `migration-backup/` directory SHALL be listed in `.gitignore` so that no live data is committed to the repository.
-4. WHEN the backup phase is complete, THE Migration_Script SHALL connect to the Aiven database using `DATABASE_URL` and insert each collection's records into the corresponding RDBMS table.
+4. WHEN the backup phase is complete, THE Migration_Script SHALL connect to the target PostgreSQL database using `DATABASE_URL` and insert each collection's records into the corresponding RDBMS table.
 5. THE Migration_Script SHALL use `INSERT ... ON CONFLICT (id) DO UPDATE SET ...` on the application-level string `id` varchar column for every collection so that re-running the script updates existing rows rather than creating duplicates.
 6. WHEN a JSON parse error occurs while reading a `json_store` row's `data` field, THE Migration_Script SHALL log the error to stderr with the collection filename and continue to the next collection. WHEN a row fails to insert into the RDBMS table (due to a constraint violation or type mismatch), THE Migration_Script SHALL log the failure to stderr with the collection name, the record `id`, and the error message, skip that record, and continue processing remaining records.
 7. WHEN the Migration_Script completes, THE Migration_Script SHALL print a summary report listing: total records read per collection, records successfully inserted, records skipped due to errors.
@@ -310,7 +310,7 @@ This feature replaces the Sree Vaishnaves Management application's current JSON 
 
 #### Acceptance Criteria
 
-1. THE Validation_Script (`scripts/validate-migration.ts`) SHALL connect to the Aiven database and, for each of the 27 collections, compare: (a) the length of the JSON array in the corresponding `json_store` row (if it still exists), and (b) the `SELECT COUNT(*)` from the new RDBMS table.
+1. THE Validation_Script (`scripts/validate-migration.ts`) SHALL connect to the target PostgreSQL database and, for each of the 27 collections, compare: (a) the length of the JSON array in the corresponding `json_store` row (if it still exists), and (b) the `SELECT COUNT(*)` from the new RDBMS table.
 2. WHEN the counts match for all collections, THE Validation_Script SHALL print a success summary and exit with code 0.
 3. WHEN one or more counts do not match, THE Validation_Script SHALL print each mismatch with collection name, expected count, and actual count, then exit with code 1.
 4. THE Validation_Script SHALL be runnable via `npm run db:validate`.

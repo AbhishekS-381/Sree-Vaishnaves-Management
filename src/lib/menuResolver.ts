@@ -54,6 +54,7 @@ export type ResolverVariant = {
 }
 
 export type ResolverBranchMapping = {
+  branchId?: string
   menuItemId: string
   variantId?: string
   price: number | null
@@ -61,6 +62,7 @@ export type ResolverBranchMapping = {
 }
 
 export type ResolverBranchCategory = {
+  branchId?: string
   categoryId: string
   isAvailable: boolean
 }

@@ -11,11 +11,11 @@ inclusion: always
 ```
 / (repo root)
 ├── db/
-│   ├── index.ts            # driver selection (Neon dev / Netlify prod)
+│   ├── index.ts            # unified postgres-js driver (DATABASE_URL)
 │   ├── schema.ts           # json_store + rate_limit tables (the ONLY real tables)
 │   ├── seed.ts             # upserts defaults into json_store
 │   └── seed-data.ts        # default departments, roles, categories, branches, config, owner
-├── netlify/database/migrations/   # SQL migrations (json_store, rate_limit, admin bootstrap)
+├── drizzle/                # Drizzle SQL migrations (all tables + rate_limit)
 ├── src/
 │   ├── proxy.ts          # session gate for /management/* (Next 16 rename of middleware.ts)
 │   ├── app/

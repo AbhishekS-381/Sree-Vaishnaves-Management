@@ -6,7 +6,7 @@ Replace the JSON blob store (`json_store` table + `readJSON`/`withTransaction` h
 normalized Drizzle ORM tables. Every Server Action is rewritten to use typed Drizzle queries while
 preserving the existing action contract, branch-scoping rules, soft-delete conventions, and all
 behavioral invariants. `db/index.ts` is simplified to a single `postgres-js` driver using
-`DATABASE_URL`, eliminating the Netlify DB and Neon serverless paths entirely after RDBMS cutover.
+`DATABASE_URL`, eliminating all legacy conditional driver paths after RDBMS cutover.
 A one-shot migration script moves live data. Tests are updated to mock the new `db` object instead
 of `readJSON`/`withTransaction`.
 
@@ -29,24 +29,24 @@ The implementation language is **TypeScript** (already used throughout the proje
     - `staff_req_branch_dept_role_uniq` partial unique index on `(branch_id, department_id, role_id) WHERE is_active = true`
     - _Requirements: 1.1, 1.2, 1.3, 1.4, 1.5, 1.6, 1.9, 1.10, 1.11_
   - [x] 1.3 Create `drizzle.config.ts` at project root and add `postgres` + `drizzle-kit` dev dependencies
-    - Config: `schema: './db/schema.ts'`, `out: './netlify/database/migrations'`, `dialect: 'postgresql'`
+    - Config: `schema: './db/schema.ts'`, `out: './drizzle'`, `dialect: 'postgresql'`
     - Add `"db:generate": "drizzle-kit generate --name rdbms_schema"` to `package.json` scripts
     - Install `postgres` as a production dependency: `npm install postgres`
     - Install `drizzle-kit` as a dev dependency: `npm install -D drizzle-kit`
-    - Run `npm run db:generate` to produce `netlify/database/migrations/..._rdbms_schema.sql`
+    - Run `npm run db:generate` to produce `drizzle/..._rdbms_schema/migration.sql`
     - After generation, open the produced SQL file and confirm: (a) all 27 new tables are present, (b) all unique indexes and partial indexes appear, (c) `json_store` and `rate_limit` tables are NOT in the new migration (they are pre-existing)
     - _Requirements: 1.7, 1.8_
 
 - [x] 2. Rewrite `db/index.ts` — single postgres-js driver
   - [x] 2.1 Replace `db/index.ts` with a single postgres-js driver using `DATABASE_URL`
-    - Remove all conditional driver logic: delete the `NETLIFY=true` path, the `@netlify/database` import, the Neon fallback path, and the `@neondatabase/serverless` import
-    - Implement: `if (!DATABASE_URL) throw new Error(...)` fail-fast guard; `postgres(DATABASE_URL, { ssl: AIVEN_CA_CERT ? { rejectUnauthorized: true, ca: AIVEN_CA_CERT } : undefined, max: 2, idle_timeout: 20, max_lifetime: 1800, connect_timeout: 10 })`; `export const db = drizzle(sql, { schema })`
-    - `AIVEN_CA_CERT` is optional — when absent (local dev), SSL is skipped; when set (Aiven prod), strict cert validation is enforced
-    - Remove `@netlify/database`, `drizzle-orm/netlify-db`, `@neondatabase/serverless`, `drizzle-orm/neon-http` from `package.json` dependencies after confirming no other file imports them
+    - Remove all legacy conditional driver logic and unused driver packages
+    - Implement: `if (!DATABASE_URL) throw new Error(...)` fail-fast guard; `postgres(DATABASE_URL, { ssl, max: 10, idle_timeout: 60, max_lifetime: 1800, connect_timeout: 5 })`; `export const db = drizzle(sql, { schema })`
+    - SSL is disabled for `*.railway.internal` private URLs and enabled (`'require'`) when `sslmode=require` is present
+    - Confirm zero legacy driver packages remain in `package.json` dependencies
     - _Requirements: 11.1, 11.2, 11.3, 11.4, 11.5, 11.6, 11.7_
-  - [x] 2.2 Write unit test for `db/index.ts` in `test/unit/lib/db.test.ts`
-    - Cover: throws when `DATABASE_URL` is missing; initializes with SSL when `AIVEN_CA_CERT` is set; initializes without SSL when `AIVEN_CA_CERT` is absent
-    - Do NOT test Netlify or Neon paths — they no longer exist
+  - [x] 2.2 Write unit test for `db/index.ts` in `test/unit/lib/dbIndex.test.ts`
+    - Cover: throws when `DATABASE_URL` is missing; disables SSL for `*.railway.internal`; enables SSL `require` when `sslmode=require` is set
+    - Do NOT test legacy conditional driver paths — they no longer exist
     - _Requirements: 11.1, 11.3, 11.7_
 
 - [x] 3. Rewrite `src/lib/db.ts` — expose `db` + `withDbTransaction`, remove JSON helpers
@@ -218,7 +218,7 @@ The implementation language is **TypeScript** (already used throughout the proje
 
 - [x] 14. Create `scripts/migrate-from-json-store.ts` — data migration script
   - [x] 14.1 Implement Phase 0 (env validation) + Phase 1 (backup)
-    - Validate `SOURCE_DATABASE_URL`, `DATABASE_URL`, `AIVEN_CA_CERT` — exit code 1 if `SOURCE_DATABASE_URL` or `DATABASE_URL` is missing; `AIVEN_CA_CERT` is optional (required only for Aiven SSL, not for local dev)
+    - Validate `SOURCE_DATABASE_URL` and `DATABASE_URL` — exit code 1 if either is missing
     - Read all `json_store` rows from source DB; parse each `data` field; write to `migration-backup/{filename}` (create dir if not exists)
     - Log parse errors to stderr, continue to next collection
     - _Requirements: 12.1, 12.2, 12.3_
@@ -258,16 +258,16 @@ The implementation language is **TypeScript** (already used throughout the proje
   - [ ] 16.3 Attendance save flow: mark present for today as manager → attempt to save for a date 10 days ago as manager (expect `{ error: 'Cannot save attendance older than 7 days without Owner privileges.' }`)
     - _Requirements: 14.7_
 
-- [ ] 17. Aiven integration — environment setup and schema push
+- [ ] 17. Managed PostgreSQL integration — environment setup and schema push
   - [x] 17.1 Set up required environment variables for all environments
-    - Production (Netlify/Aiven): set `DATABASE_URL` to the Aiven connection string, `AIVEN_CA_CERT` to the full PEM string downloaded from the Aiven service console
-    - Local dev: set `DATABASE_URL` to a local PostgreSQL connection string; `AIVEN_CA_CERT` is NOT needed
-    - Add `.env.local.example` with placeholders for `DATABASE_URL`, `AIVEN_CA_CERT`, `ADMIN_PASSWORD`
-    - Remove `NETLIFY_DB_URL`, `NETLIFY`, and `AIVEN_DATABASE_URL` from any `.env*` files and Netlify dashboard env var configs — they are no longer used
+    - Production (Railway): set `DATABASE_URL` to the Railway Postgres connection string (private `*.railway.internal` URL preferred)
+    - Local dev: set `DATABASE_URL` to a local PostgreSQL connection string
+    - Add `.env.example` with placeholders for `DATABASE_URL`, `JWT_SECRET`, `SECURE_COOKIE`, `PORT`, and `S3_*`
+    - Remove any legacy hosting database env vars from `.env*` files — they are no longer used
     - _Requirements: 11.1, 11.2, 11.3_
-  - [ ] 17.2 Push schema to Aiven and validate
-    - Set `DATABASE_URL` to the Aiven connection string locally, run `npm run db:generate` to produce the migration SQL, then apply it via the Aiven console query runner or `drizzle-kit push`
-    - Confirm all 29 tables exist in the Aiven DB: 27 new RDBMS tables + `json_store` (kept until task 18.2) + `rate_limit`
+  - [ ] 17.2 Push schema to PostgreSQL and validate
+    - Set `DATABASE_URL` to the target PostgreSQL connection string, run `npm run db:generate` to produce the migration SQL, then apply it via `npm run db:drizzle-migrate` or `drizzle-kit push`
+    - Confirm all 29 tables exist in the DB: 27 new RDBMS tables + `json_store` (kept until task 18.2) + `rate_limit`
     - _Requirements: 11.2, 1.8_
 
 - [ ] 18. Cutover — dual-write validation and `json_store` drop migration
@@ -275,14 +275,14 @@ The implementation language is **TypeScript** (already used throughout the proje
     - After deploying rewritten action files, compare row counts: for each collection, `SELECT data FROM json_store WHERE filename=$1` → parse length; `SELECT COUNT(*) FROM {table}` — log mismatches, exit 1 on any mismatch
     - Add this as `scripts/validate-migration.ts` runnable via `npm run db:validate`
     - _Requirements: 12.5_
-  - [x] 18.2 Create `netlify/database/migrations/..._drop_json_store.sql` — run ONLY after cutover confirmed
+  - [x] 18.2 Create `drop_json_store` migration — run ONLY after cutover confirmed
     - Contents: `DROP TABLE IF EXISTS json_store;`
     - Add a prominent warning comment at the top: `-- Run ONLY after dual-write validation passes and 48h stable operation`
     - Remove `json_store` and its Drizzle definition from `db/schema.ts` only after this migration runs
     - _Requirements: 1.8_
 
 - [ ] 19. Final checkpoint — full test suite and lint
-  - Run `npm run test`, `npm run test:coverage`, `npm run test:integration`, and `npm run lint`; fix any remaining failures. Run `npm run test:integration` to confirm all Playwright tests pass after the Aiven connection is live. Ask the user if questions arise.
+  - Run `npm run test`, `npm run test:coverage`, `npm run test:integration`, and `npm run lint`; fix any remaining failures. Run `npm run test:integration` to confirm all Playwright tests pass after the PostgreSQL connection is live. Ask the user if questions arise.
 
 ---
 
@@ -296,8 +296,8 @@ The implementation language is **TypeScript** (already used throughout the proje
 - The `migration-backup/` directory must be in `.gitignore` before the migration script is ever run
 - The `json_store` table and its Drizzle definition remain until `drop_json_store.sql` is explicitly applied after stable dual-write validation
 - The final `db/index.ts` has zero conditional driver branching — one `DATABASE_URL`, one driver, one SSL config
-- `AIVEN_CA_CERT` is the only optional env var: set it in production (Aiven), omit it for local dev against a plain PostgreSQL instance
-- After task 2.1, remove `@netlify/database` and `@neondatabase/serverless` from `package.json` and run `npm install` to confirm the packages are gone
+- SSL is disabled for `*.railway.internal` private URLs and enabled (`'require'`) when `sslmode=require` is present in `DATABASE_URL`
+- Confirm zero legacy driver packages remain in `package.json`
 
 ## Task Dependency Graph
 

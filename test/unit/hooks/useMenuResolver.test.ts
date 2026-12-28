@@ -166,4 +166,37 @@ describe('useMenuResolver', () => {
       search: '', categoryIds: [], availability: 'all', overriddenOnly: false, dietary: [], sort: 'menu',
     })
   })
+
+  it('scopes branchCategories and branchMenuItems to selectedBranch', () => {
+    const multiBranchCats = [
+      { branchId: 'b2', categoryId: 'c1', isAvailable: false },
+      { branchId: 'b1', categoryId: 'c1', isAvailable: true },
+    ]
+    const multiBranchItems = [
+      { branchId: 'b2', menuItemId: 'm1', price: 999, isAvailable: false },
+      { branchId: 'b1', menuItemId: 'm1', price: 35, isAvailable: true },
+    ]
+
+    const { result } = setup({
+      branchCategories: multiBranchCats,
+      branchMenuItems: multiBranchItems,
+      selectedBranch: 'b1',
+    })
+
+    expect(result.current.enrichedCategories.find(c => c.id === 'c1')!.isAvailable).toBe(true)
+    const m1 = result.current.resolvedItems.find(i => i.id === 'm1')!
+    expect(m1.price).toBe(35)
+    expect(m1.isAvailable).toBe(true)
+
+    const { result: b2Result } = setup({
+      branchCategories: multiBranchCats,
+      branchMenuItems: multiBranchItems,
+      selectedBranch: 'b2',
+    })
+
+    expect(b2Result.current.enrichedCategories.find(c => c.id === 'c1')!.isAvailable).toBe(false)
+    const m1b2 = b2Result.current.resolvedItems.find(i => i.id === 'm1')!
+    expect(m1b2.price).toBe(999)
+    expect(m1b2.isAvailable).toBe(false)
+  })
 })

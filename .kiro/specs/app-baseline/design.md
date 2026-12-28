@@ -48,7 +48,7 @@ One Next.js 16 application serves a **static public marketing site** (`/`) and a
 
 ### 2.4 Driver selection
 
-`db/index.ts`: `NETLIFY !== 'true' && DATABASE_URL` → Neon HTTP driver (dev); else native Netlify DB driver (prod).
+`db/index.ts`: single unified `postgres-js` driver configured via `DATABASE_URL` (Railway Managed PostgreSQL; SSL disabled for `*.railway.internal` private URLs, `'require'` when `sslmode=require` is set).
 
 ---
 
