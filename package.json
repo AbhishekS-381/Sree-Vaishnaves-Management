@@ -10,6 +10,7 @@
     "db:local": "npx tsx scripts/local-db.ts",
     "db:json-migrate": "npx tsx scripts/migrate-from-json-store.ts",
     "db:drizzle-migrate": "drizzle-kit migrate",
+    "db:deploy": "drizzle-kit migrate && tsx db/seed.ts",
     "db:validate": "npx tsx scripts/validate-migration.ts",
     "lint": "eslint",
     "test": "cross-env NODE_OPTIONS=--max-old-space-size=4096 vitest run",
@@ -58,6 +59,7 @@
     "husky": "^9.1.7",
     "jsdom": "^27.0.1",
     "tailwindcss": "^4",
+    "tsx": "^4.23.16",
     "typescript": "^5",
     "vitest": "^4.1.5"
   }
