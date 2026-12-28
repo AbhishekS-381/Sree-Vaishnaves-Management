@@ -2,20 +2,18 @@ import postgres from 'postgres';
 import { drizzle } from 'drizzle-orm/postgres-js';
 import * as schema from './schema';
 
-const DATABASE_URL = process.env.AIVEN_DATABASE_URL || process.env.DATABASE_URL;
-const AIVEN_CA_CERT = process.env.AIVEN_CA_CERT;
+const DATABASE_URL = process.env.DATABASE_URL;
 
 if (!DATABASE_URL) {
   throw new Error(
-    '[db] DATABASE_URL is not set. Set DATABASE_URL to your Aiven (or local) PostgreSQL connection string.'
+    '[db] DATABASE_URL is not set. Set DATABASE_URL to your Railway (or local) PostgreSQL connection string.'
   );
 }
 
-if (process.env.AIVEN_DATABASE_URL && !AIVEN_CA_CERT) {
-  throw new Error('[db] AIVEN_CA_CERT is required when AIVEN_DATABASE_URL is set.');
-}
+const isPrivate = DATABASE_URL.includes('.railway.internal');
+const ssl = isPrivate ? false : (DATABASE_URL.includes('sslmode=require') ? 'require' : false);
 
-// Global singleton to prevent connection leaks across HMR and serverless warm containers
+// Global singleton to prevent connection leaks across HMR and container warm-starts
 const globalForDb = globalThis as unknown as {
   conn: postgres.Sql | undefined;
   db: ReturnType<typeof drizzle> | undefined;
@@ -24,14 +22,12 @@ const globalForDb = globalThis as unknown as {
 const sql =
   globalForDb.conn ??
   postgres(DATABASE_URL, {
-    ssl: AIVEN_CA_CERT
-      ? { rejectUnauthorized: true, ca: AIVEN_CA_CERT }
-      : (DATABASE_URL.includes('sslmode=require') || DATABASE_URL.includes('aivencloud.com') ? 'require' : false),
-    max: 10,             // Dedicated connection pool capped at 10 (guaranteed to never exceed Aiven's 20 limit)
-    idle_timeout: 60,    // Keep warm for 60s of inactivity to avoid repeated cross-region connection handshakes
+    ssl,
+    max: 10,             // Dedicated connection pool capped at 10 for single-instance service
+    idle_timeout: 60,    // Keep warm for 60s of inactivity to avoid repeated connection handshakes
     max_lifetime: 1800,  // Recycle connections every 30 minutes
     connect_timeout: 5,  // 5s connect timeout
-    prepare: false,      // Disable prepared statement overhead for serverless/pooled workloads
+    prepare: false,      // Disable prepared statement overhead for pooled workloads
     onnotice: () => {},
   });
 
