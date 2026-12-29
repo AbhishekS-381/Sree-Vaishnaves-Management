@@ -21,7 +21,7 @@ export default async function SettingsPage() {
   const [roles, depts, categories, rawUsers, branches, configList] = await Promise.all([
     db.select().from(rolesTable).where(eq(rolesTable.isActive, true)).catch(() => []),
     db.select().from(departmentsTable).where(eq(departmentsTable.isActive, true)).catch(() => []),
-    db.select().from(categoriesTable).catch(() => []),
+    db.select().from(categoriesTable).where(eq(categoriesTable.isActive, true)).catch(() => []),
     db
       .select({
         id: usersTable.id,

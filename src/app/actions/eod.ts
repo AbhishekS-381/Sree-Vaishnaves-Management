@@ -246,6 +246,69 @@ export async function getEODByDate(date: string, branchId: string) {
   }
 }
 
+export async function deleteEODEntry(
+  date: string,
+  branchId: string
+): Promise<{ success?: boolean; error?: string }> {
+  const session = await getSession()
+  if (session?.role !== 'admin') {
+    return { error: 'Forbidden: Only admin can delete EOD entries' }
+  }
+
+  const parsed = z
+    .object({
+      date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+      branchId: z.string().min(1),
+    })
+    .safeParse({ date, branchId })
+  if (!parsed.success) return { error: 'Invalid date or branch' }
+
+  try {
+    const existing = await db
+      .select()
+      .from(eod)
+      .where(and(eq(eod.branchId, parsed.data.branchId), eq(eod.date, parsed.data.date)))
+      .limit(1)
+
+    if (existing.length === 0) {
+      return { error: 'EOD entry not found' }
+    }
+
+    await withDbTransaction(async (tx) => {
+      await tx
+        .delete(expenses)
+        .where(
+          and(
+            eq(expenses.branchId, parsed.data.branchId),
+            eq(expenses.date, parsed.data.date),
+            eq(expenses.source, 'eod')
+          )
+        )
+
+      await tx
+        .delete(eod)
+        .where(and(eq(eod.branchId, parsed.data.branchId), eq(eod.date, parsed.data.date)))
+    })
+
+    await logAction(
+      'DELETE_EOD',
+      'EOD',
+      JSON.stringify({ branchId: parsed.data.branchId, date: parsed.data.date, income: existing[0].income }),
+      existing[0].id
+    )
+
+    revalidatePath('/management/eod')
+    revalidatePath('/management/expenses')
+    revalidatePath('/management/reports')
+    revalidatePath('/')
+
+    return { success: true }
+  } catch (error) {
+    console.error('Failed to delete EOD entry:', error)
+    return { error: 'Transaction failed' }
+  }
+}
+
 export async function getExpensesByDate(date: string, branchId: string) {
   const enforcedBranchId = await requireBranchAccess(branchId).catch(() => null)
   if (!enforcedBranchId) return []
