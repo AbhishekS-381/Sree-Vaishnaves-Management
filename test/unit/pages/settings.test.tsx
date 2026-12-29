@@ -3,13 +3,17 @@ import SettingsPage from '@/app/management/settings/page'
 import * as auth from '@/app/actions/auth'
 import { redirect } from 'next/navigation'
 
-const { mockDb } = vi.hoisted(() => {
+const { mockDb, mockWhereCalls } = vi.hoisted(() => {
+  const whereCalls: Array<{ table: string; cond: unknown }> = []
   const mock: any = {
     select: vi.fn(() => ({
-      from: vi.fn(() => {
+      from: vi.fn((table?: any) => {
         const filtered: any[] = []
         const builder: any = {
-          where: vi.fn(() => builder),
+          where: vi.fn((cond?: unknown) => {
+            whereCalls.push({ table: table?.tableName, cond })
+            return builder
+          }),
           limit: vi.fn(() => Promise.resolve(filtered)),
           catch: (cb: any) => Promise.resolve(filtered).catch(cb),
           then: (res: any, rej: any) => Promise.resolve(filtered).then(res, rej),
@@ -18,16 +22,16 @@ const { mockDb } = vi.hoisted(() => {
       }),
     })),
   }
-  return { mockDb: mock }
+  return { mockDb: mock, mockWhereCalls: whereCalls }
 })
 
 vi.mock('@/lib/db', () => ({
   db: mockDb,
-  roles: { tableName: 'roles' },
-  departments: { tableName: 'departments' },
-  categories: { tableName: 'categories' },
+  roles: { tableName: 'roles', isActive: { name: 'is_active' } },
+  departments: { tableName: 'departments', isActive: { name: 'is_active' } },
+  categories: { tableName: 'categories', isActive: { name: 'is_active' } },
   users: { tableName: 'users', id: { name: 'id' }, name: { name: 'name' }, role: { name: 'role' }, branchId: { name: 'branch_id' }, isActive: { name: 'is_active' }, deletedAt: { name: 'deleted_at' } },
-  branches: { tableName: 'branches' },
+  branches: { tableName: 'branches', isActive: { name: 'is_active' }, deletedAt: { name: 'deleted_at' } },
   config: { tableName: 'config' },
 }))
 
@@ -46,6 +50,7 @@ vi.mock('@/app/management/settings/SettingsClientPage', () => ({
 describe('Settings Page RBAC', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockWhereCalls.length = 0
   })
 
   it('Root Admin can access settings page', async () => {
@@ -53,6 +58,18 @@ describe('Settings Page RBAC', () => {
     
     await SettingsPage()
     expect(redirect).not.toHaveBeenCalled()
+  })
+
+  it('filters out soft-deleted categories via isActive where clause', async () => {
+    vi.mocked(auth.getSession).mockResolvedValue({ role: 'admin', isGlobalAdmin: true, isRootAdmin: true } as any)
+
+    await SettingsPage()
+    const categoryQuery = mockWhereCalls.find(call => call.table === 'categories')
+    expect(categoryQuery).toBeDefined()
+    expect(categoryQuery?.cond).toBeDefined()
+    const condJson = JSON.stringify(categoryQuery?.cond)
+    expect(condJson).toContain('is_active')
+    expect(condJson).toContain('true')
   })
 
   it('Owner is redirected from settings page', async () => {

@@ -5,13 +5,37 @@ import {
   Calendar as CalendarIcon, Store, DollarSign, Edit3, Loader2, Save,
   ShoppingCart, Info, TrendingDown, TrendingUp, Wallet,
   ReceiptText, ChevronDown, Activity, Scale, AlertTriangle,
-  AlertCircle, CheckCircle
+  AlertCircle, CheckCircle, Trash2
 } from 'lucide-react'
-import { getEODByDate, getExpensesByDate } from '@/app/actions/eod'
+import type { EODEntry } from '@/app/actions/eod'
+import { getEODByDate, getExpensesByDate, deleteEODEntry } from '@/app/actions/eod'
 import { getPosDataForEOD } from '@/app/actions/pos'
 import type { PosEodData } from '@/app/actions/posTypes'
 import { useDraft } from '@/lib/useDraft'
 import { useEODSave } from '@/hooks/useEODSave'
+
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000
+
+function isEntryPast24Hours(createdAt?: string): boolean {
+  if (!createdAt) return false
+  const ts = new Date(createdAt).getTime()
+  if (Number.isNaN(ts)) return false
+  return Date.now() - ts > TWENTY_FOUR_HOURS_MS
+}
+
+function formatUpdatedAt(iso?: string): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  return d.toLocaleString('en-IN', {
+    timeZone: 'Asia/Kolkata',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  })
+}
 
 type Expense = {
   id: string
@@ -20,10 +44,30 @@ type Expense = {
   notes?: string
 }
 
+const DEFAULT_BILLING = {
+  totalBillAmount: 0,
+  billCount: 0,
+  dineInCovers: 0,
+  takeawayOrders: 0,
+  cashCollectedAsBilled: 0,
+  upiCollectedAsBilled: 0,
+  voids: 0,
+  discounts: 0,
+  gstCollected: 0,
+}
+
+const DEFAULT_OPS = {
+  staffOnDuty: 0,
+  powerCutHours: 0,
+  unusualEvent: '',
+  kitchenIssue: false,
+  zeroRevenueConfirmed: false,
+}
+
 export default function EODClientPage({
-  branches, categories, attendance, posEodData, posEnabled
+  branches, categories, attendance, posEodData, posEnabled, isGlobalAdmin = false, isAdmin = false
 }: {
-  branches: any[], categories: any[], attendance: any[], posEodData?: PosEodData | null, posEnabled?: boolean
+  branches: any[], categories: any[], attendance: any[], posEodData?: PosEodData | null, posEnabled?: boolean, isGlobalAdmin?: boolean, isAdmin?: boolean
 }) {
   const [date, setDate] = useState(new Date().toISOString().split('T')[0])
   const [selectedBranch, setSelectedBranch] = useState(branches[0]?.id || '')
@@ -36,43 +80,31 @@ export default function EODClientPage({
   })
 
   const [expenses, setExpenses] = useState<Expense[]>([])
+  const [savedExpenses, setSavedExpenses] = useState<Expense[]>([])
   const [notes, setNotes] = useState('')
   const [openingFloat, setOpeningFloat] = useState<number | ''>('')
   const [actualClosingFloat, setActualClosingFloat] = useState<number | ''>('')
   
-  const [locked, setLocked] = useState(false)
+  const [existingEntry, setExistingEntry] = useState<EODEntry | null>(null)
+  const [isEditing, setIsEditing] = useState(false)
   const [loadingInitial, setLoadingInitial] = useState(true)
 
   // NEW state for billing section
   const [billingEnabled, setBillingEnabled] = useState(false)
-  const [billing, setBilling] = useState({
-    totalBillAmount: 0,
-    billCount: 0,
-    dineInCovers: 0,
-    takeawayOrders: 0,
-    cashCollectedAsBilled: 0,
-    upiCollectedAsBilled: 0,
-    voids: 0,
-    discounts: 0,
-    gstCollected: 0,
-  })
+  const [billing, setBilling] = useState(DEFAULT_BILLING)
 
   // NEW state for ops section
   const [opsEnabled, setOpsEnabled] = useState(false)
-  const [ops, setOps] = useState({
-    staffOnDuty: 0,
-    powerCutHours: 0,
-    unusualEvent: '',
-    kitchenIssue: false,
-    zeroRevenueConfirmed: false,
-  })
+  const [ops, setOps] = useState(DEFAULT_OPS)
 
   // NEW state for UI feedback
   const [saveError, setSaveError] = useState<string | null>(null)
-  const [saveSuccess, setSaveSuccess] = useState(false)
+  const [saveSuccess, setSaveSuccess] = useState<string | null>(null)
   const [showZeroRevenueConfirm, setShowZeroRevenueConfirm] = useState(false)
   const [submitWarnings, setSubmitWarnings] = useState<string[]>([])
   const [showWarningModal, setShowWarningModal] = useState(false)
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const [isDeleting, setIsDeleting] = useState(false)
 
   const [showDraftBanner, setShowDraftBanner] = useState(false)
   const [pendingDraft, setPendingDraft] = useState<any>(null)
@@ -81,15 +113,65 @@ export default function EODClientPage({
   const { isSaving, handleSave } = useEODSave(selectedBranch, date)
   const { saveDraft, loadDraft, clearDraft } = useDraft('eod')
 
+  const isStatusLocked = existingEntry?.status === 'locked'
+  const isTimeLocked = !!existingEntry && isEntryPast24Hours(existingEntry.createdAt)
+  const lockReason: 'status' | 'expired' | null =
+    !existingEntry
+      ? null
+      : !isGlobalAdmin && isStatusLocked
+        ? 'status'
+        : !isGlobalAdmin && isTimeLocked
+          ? 'expired'
+          : null
+  const canEdit = !lockReason
+  const isReadOnly = !isEditing || !canEdit
+
   useEffect(() => {
     if (!selectedBranch || !date) return;
     loadEODData()
   }, [date, selectedBranch])
 
+  function applyEntryToForm(eod: EODEntry, exList: Expense[]) {
+    setIncome(eod.income)
+    setNotes(eod.notes || '')
+    setOpeningFloat(eod.openingFloat ?? '')
+    setActualClosingFloat(eod.actualClosingFloat ?? '')
+
+    if (eod.billing) {
+      setBilling(eod.billing)
+      setBillingEnabled(true)
+    } else {
+      setBilling(DEFAULT_BILLING)
+      setBillingEnabled(false)
+    }
+
+    if (eod.ops) {
+      setOps(eod.ops)
+      setOpsEnabled(true)
+    } else {
+      setOps(DEFAULT_OPS)
+      setOpsEnabled(false)
+    }
+
+    setExpenses(exList)
+  }
+
   async function loadEODData() {
     setLoadingInitial(true)
+    setIsEditing(false)
+    setShowDraftBanner(false)
+    setPendingDraft(null)
+
     const eod = await getEODByDate(date, selectedBranch)
     const exs = await getExpensesByDate(date, selectedBranch)
+    const mappedExpenses: Expense[] = exs && exs.length > 0
+      ? exs.map(ex => ({
+          id: ex.id,
+          amount: ex.amount,
+          categoryId: (ex as any).categoryId,
+          notes: ex.notes
+        }))
+      : []
     
     // Query POS data for this date & branch (Req 6.1-6.7)
     let currentPosData: PosEodData | null = null
@@ -105,29 +187,16 @@ export default function EODClientPage({
     }
 
     if (eod) {
-      setIncome(eod.income)
-      setNotes(eod.notes || '')
-      setOpeningFloat(eod.openingFloat || '')
-      setActualClosingFloat(eod.actualClosingFloat || '')
-      setLocked(eod.status === 'locked')
+      setExistingEntry(eod)
+      setSavedExpenses(mappedExpenses)
+      applyEntryToForm(eod, mappedExpenses)
       setPosNotice(null)
-
-      // Restore billing if it exists
-      if (eod.billing) {
-        setBilling(eod.billing)
-        setBillingEnabled(true)
-      } else {
-        setBillingEnabled(false)
-      }
-
-      // Restore ops if it exists
-      if (eod.ops) {
-        setOps(eod.ops)
-        setOpsEnabled(true)
-      } else {
-        setOpsEnabled(false)
-      }
+      clearDraft(`${selectedBranch}_${date}`)
     } else {
+      setExistingEntry(null)
+      setSavedExpenses([])
+      setExpenses(mappedExpenses)
+
       const draft = loadDraft(`${selectedBranch}_${date}`)
       const hasDraft = draft && Object.keys(draft).length > 0
 
@@ -160,6 +229,7 @@ export default function EODClientPage({
       } else {
         if (!hasDraft) {
           setIncome({ dineInCash: 0, dineInUpi: 0, takeawayCash: 0, takeawayUpi: 0 })
+          setBilling(DEFAULT_BILLING)
           setBillingEnabled(false)
         }
         if (!currentPosData || currentPosData.billCount === 0) {
@@ -172,31 +242,16 @@ export default function EODClientPage({
       setNotes('')
       setOpeningFloat('')
       setActualClosingFloat('')
-      setLocked(false)
+      setOps(DEFAULT_OPS)
       setOpsEnabled(false)
     }
 
-    if (eod) {
-      clearDraft(`${selectedBranch}_${date}`)
-    }
-
-    if (exs && exs.length > 0) {
-      setExpenses(exs.map(ex => ({
-        id: ex.id,
-        amount: ex.amount,
-        categoryId: (ex as any).categoryId,
-        notes: ex.notes
-      })))
-    } else {
-      setExpenses([])
-    }
-
-    // Auto-fill staffOnDuty from attendance
-    if (attendance) {
+    // Auto-fill staffOnDuty from attendance only for new (unsubmitted) entries
+    if (attendance && !eod) {
       const todayAttendance = attendance.filter(
         (a: any) => a.date === date && a.branchId === selectedBranch && a.status === 'present'
       )
-      if (todayAttendance.length > 0 && (!eod || !eod.ops) && eod?.status !== 'locked') {
+      if (todayAttendance.length > 0) {
         setOps(o => ({ ...o, staffOnDuty: todayAttendance.length }))
         setOpsEnabled(true)
       }
@@ -206,7 +261,7 @@ export default function EODClientPage({
   }
 
   useEffect(() => {
-    if (!loadingInitial && !locked && selectedBranch && date) {
+    if (!loadingInitial && !isReadOnly && !existingEntry && selectedBranch && date) {
       saveDraft(`${selectedBranch}_${date}`, {
         income, expenses, notes, openingFloat, actualClosingFloat,
         billing: billingEnabled ? billing : null,
@@ -215,7 +270,23 @@ export default function EODClientPage({
         opsEnabled,
       })
     }
-  }, [income, expenses, notes, openingFloat, actualClosingFloat, billing, ops, billingEnabled, opsEnabled, locked, selectedBranch, date, loadingInitial, saveDraft])
+  }, [income, expenses, notes, openingFloat, actualClosingFloat, billing, ops, billingEnabled, opsEnabled, isReadOnly, existingEntry, selectedBranch, date, loadingInitial, saveDraft])
+
+  const handleStartEdit = () => {
+    if (!canEdit) return
+    setIsEditing(true)
+  }
+
+  const handleCancelEdit = async () => {
+    setSaveError(null)
+    if (existingEntry) {
+      applyEntryToForm(existingEntry, savedExpenses)
+      setIsEditing(false)
+    } else {
+      setIsEditing(false)
+      await loadEODData()
+    }
+  }
 
   const restoreDraft = () => {
     if (!pendingDraft) return
@@ -228,6 +299,7 @@ export default function EODClientPage({
     if (pendingDraft.ops) { setOps(pendingDraft.ops); setOpsEnabled(true) }
     setShowDraftBanner(false)
     setPendingDraft(null)
+    setIsEditing(true)
   }
 
   const discardDraft = () => {
@@ -237,7 +309,7 @@ export default function EODClientPage({
   }
 
   const addExpense = (catId: string) => {
-    if (locked) return;
+    if (isReadOnly) return;
     setExpenses([...expenses, {
       id: Math.random().toString(),
       amount: 0,
@@ -247,12 +319,12 @@ export default function EODClientPage({
   }
 
   const updateExpense = (id: string, field: string, value: any) => {
-    if (locked) return;
+    if (isReadOnly) return;
     setExpenses(expenses.map(ex => ex.id === id ? { ...ex, [field]: value } : ex))
   }
 
   const removeExpense = (id: string) => {
-    if (locked) return;
+    if (isReadOnly) return;
     setExpenses(expenses.filter(ex => ex.id !== id))
   }
 
@@ -262,7 +334,7 @@ export default function EODClientPage({
   }
 
   const onSave = async () => {
-    if (locked || selectedBranch === '') return
+    if (isReadOnly || selectedBranch === '') return
 
     const warnings: string[] = []
 
@@ -299,7 +371,7 @@ export default function EODClientPage({
 
   const executeSave = async () => {
     setSaveError(null)
-    setSaveSuccess(false)
+    setSaveSuccess(null)
     setShowWarningModal(false)
     setShowZeroRevenueConfirm(false)
 
@@ -325,12 +397,37 @@ export default function EODClientPage({
     }
 
     clearDraft(`${selectedBranch}_${date}`)
-    setSaveSuccess(true)
-    setTimeout(() => { setSaveSuccess(false); setSaveError(null) }, 5000)
+    setSaveSuccess('EOD saved successfully')
+    setTimeout(() => { setSaveSuccess(null); setSaveError(null) }, 5000)
 
     if (result?.warning) {
       setSaveError(result.warning)
     }
+
+    await loadEODData()
+  }
+
+  const handleConfirmDelete = async () => {
+    if (!isAdmin || !existingEntry || !selectedBranch || !date) return
+    setIsDeleting(true)
+    setSaveError(null)
+    setSaveSuccess(null)
+
+    const result = await deleteEODEntry(date, selectedBranch)
+    setIsDeleting(false)
+
+    if (result?.error) {
+      setShowDeleteConfirm(false)
+      setSaveError(result.error)
+      setTimeout(() => { setSaveError(null) }, 5000)
+      return
+    }
+
+    setShowDeleteConfirm(false)
+    clearDraft(`${selectedBranch}_${date}`)
+    setSaveSuccess('EOD entry deleted successfully')
+    setTimeout(() => { setSaveSuccess(null) }, 5000)
+    await loadEODData()
   }
 
   const totalIncome = income.dineInCash + income.dineInUpi + income.takeawayCash + income.takeawayUpi
@@ -359,7 +456,7 @@ export default function EODClientPage({
     <div className="space-y-6 animate-in fade-in duration-500 pb-32">
       {saveSuccess && (
         <div className="fixed top-4 right-4 z-50 bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 px-5 py-3 rounded-xl font-semibold text-sm shadow-2xl flex items-center gap-2 animate-in slide-in-from-top">
-          <CheckCircle className="w-4 h-4" /> EOD saved successfully
+          <CheckCircle className="w-4 h-4" /> {saveSuccess}
         </div>
       )}
 
@@ -383,33 +480,104 @@ export default function EODClientPage({
             max={new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' })}
             className="bg-transparent border-none text-slate-200 outline-none p-2 font-medium"
             lang="en-IN"
-            disabled={locked}
           />
         </div>
       </div>
 
       <div className="flex flex-col gap-4 mt-2 mb-6">
-        <div className="flex items-center gap-4">
-          <div className="flex relative items-center w-full md:w-64">
-             <Store className="w-5 h-5 absolute left-3 text-slate-400" />
-             <select
-               title="Select Branch"
-               className="w-full pl-10 pr-10 py-3 bg-[#1e1b2e] border border-[#3b3054] rounded-xl text-sm focus:border-[#c084fc] focus:outline-none focus:ring-0 cursor-pointer text-slate-200 font-medium disabled:opacity-50"
-               value={selectedBranch}
-               onChange={e => setSelectedBranch(e.target.value)}
-             >
-               <option value="" disabled>Select Branch</option>
-               {branches.map(b => (
-                 <option key={b.id} value={b.id}>{b.name}</option>
-               ))}
-             </select>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="flex relative items-center w-full md:w-64">
+               <Store className="w-5 h-5 absolute left-3 text-slate-400" />
+               <select
+                 title="Select Branch"
+                 className="w-full pl-10 pr-10 py-3 bg-[#1e1b2e] border border-[#3b3054] rounded-xl text-sm focus:border-[#c084fc] focus:outline-none focus:ring-0 cursor-pointer text-slate-200 font-medium disabled:opacity-50"
+                 value={selectedBranch}
+                 onChange={e => setSelectedBranch(e.target.value)}
+               >
+                 <option value="" disabled>Select Branch</option>
+                 {branches.map(b => (
+                   <option key={b.id} value={b.id}>{b.name}</option>
+                 ))}
+               </select>
+            </div>
+            {!existingEntry && !isEditing && !loadingInitial && (
+               <span className="bg-slate-500/10 text-slate-300 px-3 py-1.5 rounded-lg border border-white/10 text-xs font-bold uppercase tracking-wider">
+                 Not Submitted · View Only
+               </span>
+            )}
+            {!existingEntry && isEditing && (
+               <span className="bg-blue-500/10 text-blue-400 px-3 py-1.5 rounded-lg border border-blue-500/20 text-xs font-bold uppercase tracking-wider">
+                 New Entry
+               </span>
+            )}
+            {existingEntry && lockReason === 'status' && (
+               <span className="bg-red-500/10 text-red-400 px-3 py-1.5 rounded-lg border border-red-500/20 text-xs font-bold uppercase tracking-wider">
+                 Locked Read-Only
+               </span>
+            )}
+            {existingEntry && lockReason === 'expired' && (
+               <span className="bg-red-500/10 text-red-400 px-3 py-1.5 rounded-lg border border-red-500/20 text-xs font-bold uppercase tracking-wider">
+                 Locked (&gt;24h) Read-Only
+               </span>
+            )}
+            {existingEntry && canEdit && !isEditing && (
+               <span className="bg-emerald-500/10 text-emerald-400 px-3 py-1.5 rounded-lg border border-emerald-500/20 text-xs font-bold uppercase tracking-wider">
+                 Submitted · View Only
+               </span>
+            )}
+            {existingEntry && isEditing && (
+               <span className="bg-amber-500/10 text-amber-400 px-3 py-1.5 rounded-lg border border-amber-500/20 text-xs font-bold uppercase tracking-wider">
+                 Editing Existing Entry
+               </span>
+            )}
+            {existingEntry?.updatedAt && (
+               <span className="text-xs text-slate-500">
+                 Updated {formatUpdatedAt(existingEntry.updatedAt)}
+               </span>
+            )}
           </div>
-          {locked && (
-             <span className="bg-red-500/10 text-red-400 px-3 py-1.5 rounded-lg border border-red-500/20 text-xs font-bold uppercase tracking-wider">
-               Locked Read-Only
-             </span>
+
+          {selectedBranch && !loadingInitial && (canEdit || (isAdmin && existingEntry)) && (
+            <div className="flex items-center gap-2">
+              {canEdit && (
+                !isEditing ? (
+                  <button
+                    type="button"
+                    onClick={handleStartEdit}
+                    className="bg-primary/15 hover:bg-primary/25 text-primary border border-primary/30 px-4 py-2 rounded-xl text-sm font-bold transition-colors flex items-center gap-2"
+                  >
+                    <Edit3 className="w-4 h-4" /> Edit EOD
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleCancelEdit}
+                    className="bg-slate-800 hover:bg-slate-700 text-slate-200 border border-white/10 px-4 py-2 rounded-xl text-sm font-semibold transition-colors"
+                  >
+                    Cancel Edit
+                  </button>
+                )
+              )}
+              {isAdmin && existingEntry && (
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteConfirm(true)}
+                  className="bg-red-500/10 hover:bg-red-500/20 text-red-400 border border-red-500/25 px-4 py-2 rounded-xl text-sm font-bold transition-colors flex items-center gap-2"
+                >
+                  <Trash2 className="w-4 h-4" /> Delete EOD
+                </button>
+              )}
+            </div>
           )}
         </div>
+
+        {existingEntry && lockReason === 'expired' && (
+          <div className="bg-red-500/10 border border-red-500/20 rounded-xl p-3 flex items-center gap-2 text-xs text-red-300">
+            <AlertCircle className="w-4 h-4 shrink-0 text-red-400" />
+            <span>This EOD entry is older than 24 hours and can only be edited by an Admin or Owner.</span>
+          </div>
+        )}
 
         {showDraftBanner && (
           <div className="bg-violet-500/10 border border-violet-500/30 rounded-xl p-4 flex items-center justify-between gap-4">
@@ -424,7 +592,7 @@ export default function EODClientPage({
           </div>
         )}
 
-        {posNotice && !locked && (
+        {posNotice && !isReadOnly && (
           <div className="bg-blue-500/10 border border-blue-500/20 rounded-xl p-3 flex items-center gap-2 text-xs text-blue-300">
             <Info className="w-4 h-4 shrink-0 text-blue-400" />
             <span>{posNotice}</span>
@@ -456,7 +624,7 @@ export default function EODClientPage({
                         className="pl-8 w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-primary disabled:opacity-50 placeholder:text-amber-500/50"
                         value={income.dineInCash === 0 ? '' : income.dineInCash}
                         onChange={e => handleIncomeChange('dineInCash', e.target.value)}
-                        disabled={locked}
+                        disabled={isReadOnly}
                         placeholder="Required"
                      />
                    </div>
@@ -470,7 +638,7 @@ export default function EODClientPage({
                         className="pl-8 w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-primary disabled:opacity-50 placeholder:text-amber-500/50"
                         value={income.dineInUpi === 0 ? '' : income.dineInUpi}
                         onChange={e => handleIncomeChange('dineInUpi', e.target.value)}
-                        disabled={locked}
+                        disabled={isReadOnly}
                         placeholder="Required"
                      />
                    </div>
@@ -488,7 +656,7 @@ export default function EODClientPage({
                         className="pl-8 w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-primary disabled:opacity-50 placeholder:text-amber-500/50"
                         value={income.takeawayCash === 0 ? '' : income.takeawayCash}
                         onChange={e => handleIncomeChange('takeawayCash', e.target.value)}
-                        disabled={locked}
+                        disabled={isReadOnly}
                         placeholder="Required"
                      />
                    </div>
@@ -502,7 +670,7 @@ export default function EODClientPage({
                         className="pl-8 w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-primary disabled:opacity-50 placeholder:text-amber-500/50"
                         value={income.takeawayUpi === 0 ? '' : income.takeawayUpi}
                         onChange={e => handleIncomeChange('takeawayUpi', e.target.value)}
-                        disabled={locked}
+                        disabled={isReadOnly}
                         placeholder="Required"
                      />
                    </div>
@@ -558,8 +726,10 @@ export default function EODClientPage({
            {/* CARD 2 — Billing System Report */}
            <div className="bg-card border border-white/5 rounded-2xl shadow-sm overflow-hidden">
              <button
+               type="button"
+               disabled={isReadOnly}
                onClick={() => setBillingEnabled(!billingEnabled)}
-               className="w-full flex items-center justify-between p-6 hover:bg-white/5 transition"
+               className="w-full flex items-center justify-between p-6 hover:bg-white/5 transition disabled:cursor-default disabled:hover:bg-transparent"
              >
                <div className="flex items-center gap-3">
                  <div className="p-2 bg-blue-500/10 rounded-lg">
@@ -572,7 +742,9 @@ export default function EODClientPage({
                </div>
                <div className="flex items-center gap-2">
                  {!billingEnabled && (
-                   <span className="text-xs text-slate-500 bg-slate-800 px-2 py-1 rounded">Optional — click to add</span>
+                   <span className="text-xs text-slate-500 bg-slate-800 px-2 py-1 rounded">
+                     {isReadOnly ? 'Not recorded' : 'Optional — click to add'}
+                   </span>
                  )}
                  <ChevronDown className={`w-5 h-5 text-slate-400 transition-transform ${billingEnabled ? 'rotate-180' : ''}`} />
                </div>
@@ -589,7 +761,7 @@ export default function EODClientPage({
                        <input type="number" step="1" min="0"
                          value={billing.totalBillAmount || ''}
                          onChange={e => setBilling(b => ({ ...b, totalBillAmount: Number(e.target.value) || 0 }))}
-                         disabled={locked}
+                         disabled={isReadOnly}
                          placeholder="0"
                          className="pl-8 w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-blue-400 disabled:opacity-50"
                        />
@@ -600,7 +772,7 @@ export default function EODClientPage({
                      <input type="number" step="1" min="0"
                        value={billing.billCount || ''}
                        onChange={e => setBilling(b => ({ ...b, billCount: Number(e.target.value) || 0 }))}
-                       disabled={locked}
+                       disabled={isReadOnly}
                        placeholder="0"
                        className="w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-blue-400 disabled:opacity-50"
                      />
@@ -612,7 +784,7 @@ export default function EODClientPage({
                        <input type="number" step="1" min="0"
                          value={billing.gstCollected || ''}
                          onChange={e => setBilling(b => ({ ...b, gstCollected: Number(e.target.value) || 0 }))}
-                         disabled={locked}
+                         disabled={isReadOnly}
                          placeholder="0"
                          className="pl-8 w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-blue-400 disabled:opacity-50"
                        />
@@ -627,7 +799,7 @@ export default function EODClientPage({
                      <input type="number" step="1" min="0"
                        value={billing.dineInCovers || ''}
                        onChange={e => setBilling(b => ({ ...b, dineInCovers: Number(e.target.value) || 0 }))}
-                       disabled={locked}
+                       disabled={isReadOnly}
                        placeholder="0"
                        className="w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-blue-400 disabled:opacity-50"
                      />
@@ -637,7 +809,7 @@ export default function EODClientPage({
                      <input type="number" step="1" min="0"
                        value={billing.takeawayOrders || ''}
                        onChange={e => setBilling(b => ({ ...b, takeawayOrders: Number(e.target.value) || 0 }))}
-                       disabled={locked}
+                       disabled={isReadOnly}
                        placeholder="0"
                        className="w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-blue-400 disabled:opacity-50"
                      />
@@ -657,7 +829,7 @@ export default function EODClientPage({
                          <input type="number" step="1" min="0"
                            value={billing.cashCollectedAsBilled || ''}
                            onChange={e => setBilling(b => ({ ...b, cashCollectedAsBilled: Number(e.target.value) || 0 }))}
-                           disabled={locked}
+                           disabled={isReadOnly}
                            placeholder="0"
                            className="pl-8 w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-blue-400 disabled:opacity-50"
                          />
@@ -670,7 +842,7 @@ export default function EODClientPage({
                          <input type="number" step="1" min="0"
                            value={billing.upiCollectedAsBilled || ''}
                            onChange={e => setBilling(b => ({ ...b, upiCollectedAsBilled: Number(e.target.value) || 0 }))}
-                           disabled={locked}
+                           disabled={isReadOnly}
                            placeholder="0"
                            className="pl-8 w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-blue-400 disabled:opacity-50"
                          />
@@ -688,7 +860,7 @@ export default function EODClientPage({
                        <input type="number" step="1" min="0"
                          value={billing.voids || ''}
                          onChange={e => setBilling(b => ({ ...b, voids: Number(e.target.value) || 0 }))}
-                         disabled={locked}
+                         disabled={isReadOnly}
                          placeholder="0"
                          className="pl-8 w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-blue-400 disabled:opacity-50"
                        />
@@ -701,7 +873,7 @@ export default function EODClientPage({
                        <input type="number" step="1" min="0"
                          value={billing.discounts || ''}
                          onChange={e => setBilling(b => ({ ...b, discounts: Number(e.target.value) || 0 }))}
-                         disabled={locked}
+                         disabled={isReadOnly}
                          placeholder="0"
                          className="pl-8 w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-blue-400 disabled:opacity-50"
                        />
@@ -783,8 +955,10 @@ export default function EODClientPage({
            {/* CARD 6 — Day Summary & Ops */}
            <div className="bg-card border border-white/5 rounded-2xl shadow-sm overflow-hidden">
              <button
+               type="button"
+               disabled={isReadOnly}
                onClick={() => setOpsEnabled(!opsEnabled)}
-               className="w-full flex items-center justify-between p-6 hover:bg-white/5 transition"
+               className="w-full flex items-center justify-between p-6 hover:bg-white/5 transition disabled:cursor-default disabled:hover:bg-transparent"
              >
                <div className="flex items-center gap-3">
                  <div className="p-2 bg-amber-500/10 rounded-lg">
@@ -797,7 +971,9 @@ export default function EODClientPage({
                </div>
                <div className="flex items-center gap-2">
                  {!opsEnabled && (
-                   <span className="text-xs text-slate-500 bg-slate-800 px-2 py-1 rounded">Optional — click to add</span>
+                   <span className="text-xs text-slate-500 bg-slate-800 px-2 py-1 rounded">
+                     {isReadOnly ? 'Not recorded' : 'Optional — click to add'}
+                   </span>
                  )}
                  <ChevronDown className={`w-5 h-5 text-slate-400 transition-transform ${opsEnabled ? 'rotate-180' : ''}`} />
                </div>
@@ -815,7 +991,7 @@ export default function EODClientPage({
                      <input type="number" step="1" min="0"
                        value={ops.staffOnDuty || ''}
                        onChange={e => setOps(o => ({ ...o, staffOnDuty: Number(e.target.value) || 0 }))}
-                       disabled={locked}
+                       disabled={isReadOnly}
                        placeholder="0"
                        className="w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-amber-400 disabled:opacity-50"
                      />
@@ -825,7 +1001,7 @@ export default function EODClientPage({
                      <input type="number" step="0.5" min="0" max="24"
                        value={ops.powerCutHours || ''}
                        onChange={e => setOps(o => ({ ...o, powerCutHours: Number(e.target.value) || 0 }))}
-                       disabled={locked}
+                       disabled={isReadOnly}
                        placeholder="0"
                        className="w-full bg-[#131018] border border-white/10 rounded-lg p-2.5 text-white focus:outline-none focus:border-amber-400 disabled:opacity-50"
                      />
@@ -840,7 +1016,7 @@ export default function EODClientPage({
                        <button
                          key={tag}
                          type="button"
-                         disabled={locked}
+                         disabled={isReadOnly}
                          onClick={() => setOps(o => ({ ...o, unusualEvent: o.unusualEvent === tag ? '' : tag }))}
                          className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition ${
                            ops.unusualEvent === tag
@@ -871,7 +1047,7 @@ export default function EODClientPage({
                    </div>
                    <button
                      type="button"
-                     disabled={locked}
+                     disabled={isReadOnly}
                      onClick={() => setOps(o => ({ ...o, kitchenIssue: !o.kitchenIssue }))}
                      className={`relative inline-flex h-6 w-11 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none ${
                        ops.kitchenIssue ? 'bg-red-500' : 'bg-slate-700'
@@ -895,7 +1071,7 @@ export default function EODClientPage({
              <textarea 
                value={notes}
                onChange={e => setNotes(e.target.value)}
-               disabled={locked}
+               disabled={isReadOnly}
                placeholder="Write anything unusual about today (e.g. Ran out of fish curry by 1pm, Power cut for 2 hours)..."
                className="w-full h-32 bg-[#131018] border border-white/10 rounded-xl p-4 text-slate-300 text-sm focus:outline-none focus:border-primary disabled:opacity-50 resize-none"
              ></textarea>
@@ -920,7 +1096,7 @@ export default function EODClientPage({
                        className="pl-8 w-full bg-[#131018] border border-white/10 rounded-xl p-2.5 text-white focus:outline-none focus:border-primary disabled:opacity-50"
                        value={openingFloat}
                        onChange={e => setOpeningFloat(e.target.value === '' ? '' : Number(e.target.value))}
-                       disabled={locked}
+                       disabled={isReadOnly}
                        placeholder="0"
                     />
                   </div>
@@ -935,7 +1111,7 @@ export default function EODClientPage({
                        className="pl-8 w-full bg-[#131018] border border-white/10 rounded-xl p-2.5 text-white focus:outline-none focus:border-primary disabled:opacity-50"
                        value={actualClosingFloat}
                        onChange={e => setActualClosingFloat(e.target.value === '' ? '' : Number(e.target.value))}
-                       disabled={locked}
+                       disabled={isReadOnly}
                        placeholder="0"
                     />
                   </div>
@@ -968,7 +1144,7 @@ export default function EODClientPage({
                <h2 className="text-xl font-bold text-slate-100">Quick Daily Expenses</h2>
              </div>
              
-             {!locked && (
+             {!isReadOnly && (
                 <div className="flex flex-wrap gap-2 mb-6">
                   {categories.map((cat: any) => (
                     <button key={cat.id} onClick={() => addExpense(cat.id)} className="text-xs font-semibold px-3 py-1.5 rounded-full bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition" style={cat.color ? { borderColor: `${cat.color}40`, color: cat.color } : {}}>
@@ -1001,7 +1177,7 @@ export default function EODClientPage({
                           type="text" 
                           value={ex.notes || ''} 
                           onChange={(e) => updateExpense(ex.id, 'notes', e.target.value)} 
-                          disabled={locked}
+                          disabled={isReadOnly}
                           placeholder="Note (optional)"
                           className="w-full bg-transparent border-none text-sm text-slate-300 focus:outline-none disabled:opacity-50 placeholder:text-slate-600"
                         />
@@ -1013,12 +1189,12 @@ export default function EODClientPage({
                            type="number" 
                            value={ex.amount || ''} 
                            onChange={(e) => updateExpense(ex.id, 'amount', Number(e.target.value))} 
-                           disabled={locked}
+                           disabled={isReadOnly}
                            placeholder="0"
                            className="w-24 pl-7 pr-3 py-2 bg-[#1e1b2e] rounded-lg border border-white/10 text-white font-semibold focus:outline-none focus:border-amber-500 disabled:opacity-50"
                          />
                         </div>
-                        {!locked && (
+                        {!isReadOnly && (
                            <button onClick={() => removeExpense(ex.id)} className="text-red-400 hover:text-red-300 font-extrabold px-2">&times;</button>
                         )}
                       </div>
@@ -1060,16 +1236,59 @@ export default function EODClientPage({
       <div className="h-32 flex-shrink-0" />
 
       {/* Floating Save Button */}
-      {!locked && selectedBranch !== '' && !loadingInitial && (
-        <div className="fixed bottom-0 left-0 right-0 p-4 bg-card/80 backdrop-blur-md border-t border-white/10 flex justify-end md:pl-72 z-40">
+      {!isReadOnly && selectedBranch !== '' && !loadingInitial && (
+        <div className="fixed bottom-0 left-0 right-0 p-4 bg-card/80 backdrop-blur-md border-t border-white/10 flex justify-end gap-3 md:pl-72 z-40">
+           <button
+             type="button"
+             disabled={isSaving}
+             onClick={handleCancelEdit}
+             className="bg-slate-800 hover:bg-slate-700 text-slate-200 font-medium py-3 px-6 rounded-xl border border-white/10 transition-all disabled:opacity-50"
+           >
+             Cancel
+           </button>
            <button 
              disabled={isSaving}
              onClick={onSave}
              className="bg-primary hover:bg-primary/90 text-white font-medium py-3 px-8 rounded-xl shadow-[0_0_20px_rgba(192,132,252,0.3)] transition-all disabled:opacity-50 flex items-center gap-2"
            >
              {isSaving ? <Loader2 className="animate-spin w-5 h-5" /> : <Save className="w-5 h-5" />}
-             {isSaving ? "Saving EOD..." : "Submit EOD Entry"}
+             {isSaving ? "Saving EOD..." : existingEntry ? "Update EOD Entry" : "Submit EOD Entry"}
            </button>
+        </div>
+      )}
+
+      {/* Delete Confirmation Modal (Admin only) */}
+      {showDeleteConfirm && isAdmin && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4 z-50">
+          <div className="bg-[#1e1b2e] border border-red-500/20 rounded-2xl p-6 w-full max-w-sm shadow-2xl animate-in fade-in zoom-in-95 duration-200">
+            <div className="flex items-center gap-3 mb-4">
+              <div className="p-2 bg-red-500/10 rounded-lg border border-red-500/20">
+                <Trash2 className="text-red-400 h-5 w-5" />
+              </div>
+              <h2 className="text-lg font-bold text-white">Delete EOD Entry</h2>
+            </div>
+            <p className="text-slate-400 text-sm mb-6">
+              Permanently delete the EOD entry for <span className="text-slate-200 font-semibold">{date}</span> and its linked EOD expenses? Vendor expenses and POS orders will not be affected. This cannot be undone.
+            </p>
+            <div className="flex gap-3">
+              <button
+                type="button"
+                onClick={() => setShowDeleteConfirm(false)}
+                disabled={isDeleting}
+                className="flex-1 py-2.5 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl font-semibold transition-colors disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmDelete}
+                disabled={isDeleting}
+                className="flex-1 py-2.5 bg-red-500 hover:bg-red-600 text-white rounded-xl font-semibold transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+              >
+                {isDeleting ? 'Deleting...' : <><Trash2 className="h-4 w-4" /> Delete</>}
+              </button>
+            </div>
+          </div>
         </div>
       )}
 

@@ -93,6 +93,8 @@ export default async function EODPage() {
       attendance={attendance}
       posEodData={initialPosEodData}
       posEnabled={!!config?.pos}
+      isGlobalAdmin={!!session?.isGlobalAdmin}
+      isAdmin={session?.role === 'admin'}
     />
   )
 }

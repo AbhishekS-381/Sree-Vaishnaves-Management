@@ -444,7 +444,7 @@ export default function SettingsClientPage({ roles, departments, categories, con
 
       <GenericEntityModal
         isOpen={deptModal.open}
-        onClose={() => setDeptModal({ ...deptModal, open: false })}
+        onClose={() => setDeptModal({ open: false, data: null })}
         title="Department"
         editData={deptModal.data}
         addAction={addDepartment}
@@ -464,7 +464,7 @@ export default function SettingsClientPage({ roles, departments, categories, con
 
       <GenericEntityModal
         isOpen={catModal.open}
-        onClose={() => setCatModal({ ...catModal, open: false })}
+        onClose={() => setCatModal({ open: false, data: null })}
         title="Expense Category"
         editData={catModal.data}
         addAction={addCategory}

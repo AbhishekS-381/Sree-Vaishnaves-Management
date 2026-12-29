@@ -1,6 +1,7 @@
 "use client"
 
-import { useState, useActionState, useEffect, useRef } from 'react'
+import { startTransition, useActionState, useEffect, useRef } from 'react'
+import { useRouter } from 'next/navigation'
 import { X, Loader2 } from 'lucide-react'
 
 export type FieldDef = {
@@ -26,24 +27,39 @@ type Props = {
 
 const initialState: any = { message: '', error: '' }
 
-export function GenericEntityModal({ isOpen, onClose, title, fields, addAction, updateAction, editData, hiddenFields }: Props) {
+export function GenericEntityModal(props: Props) {
+  if (!props.isOpen) return null;
+
+  return (
+    <GenericEntityModalContent
+      key={props.editData?.id ? `edit-${props.editData.id}` : 'new'}
+      {...props}
+    />
+  );
+}
+
+function GenericEntityModalContent({ onClose, title, fields, addAction, updateAction, editData, hiddenFields }: Props) {
   const isEditing = !!editData;
   const actionToUse = isEditing && updateAction ? updateAction : addAction;
   const [state, formAction, isPending] = useActionState(actionToUse, initialState);
+  const router = useRouter();
 
   const onCloseRef = useRef(onClose);
+  const hasHandledSuccess = useRef(false);
   useEffect(() => {
     onCloseRef.current = onClose;
   }, [onClose]);
 
-  // Auto-close on success
+  // Refresh server data and auto-close once on success
   useEffect(() => {
-    if (state?.success && isOpen) {
+    if (state?.success && !hasHandledSuccess.current) {
+      hasHandledSuccess.current = true;
+      startTransition(() => {
+        router.refresh();
+      });
       onCloseRef.current();
     }
-  }, [state?.success, isOpen]);
-
-  if (!isOpen) return null;
+  }, [state?.success, router]);
 
   return (
     <div className="fixed inset-0 z-[100]">
@@ -98,7 +114,7 @@ export function GenericEntityModal({ isOpen, onClose, title, fields, addAction, 
                          <input
                            type="color"
                            name={field.name}
-                           defaultValue={isEditing ? editData[field.name] : field.defaultValue || '#64748b'}
+                           defaultValue={isEditing ? (editData[field.name] || field.defaultValue || '#64748b') : (field.defaultValue || '#64748b')}
                            className="h-10 w-16 p-1 rounded bg-[#131018] border border-[#3b3054] cursor-pointer"
                          />
                          <span className="text-xs text-slate-500 uppercase tracking-wider font-medium">Select Color</span>
