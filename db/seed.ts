@@ -13,6 +13,23 @@ import {
 export async function seed() {
   console.log('Starting typed database seed...');
 
+  // Guard: skip seeding on already-initialized databases unless explicitly forced.
+  // Prevents re-inserting renamed/deleted rows or duplicating admin/config records.
+  if (process.env.SEED_FORCE !== 'true') {
+    const existingConfig = await db.select({ id: config.id }).from(config).limit(1);
+    const existingUsers = await db.select({ id: users.id }).from(users).limit(1);
+    if (existingConfig.length > 0 || existingUsers.length > 0) {
+      console.log('[seed] Database already initialized (config/users present) — skipping seed. Set SEED_FORCE=true to override.');
+      return;
+    }
+  }
+
+  // Require an explicit bootstrap admin password before mutating an empty database.
+  const adminPassword = process.env.ADMIN_PASSWORD;
+  if (!adminPassword) {
+    throw new Error('[seed] ADMIN_PASSWORD is required to seed the initial admin user. Refusing to use a hardcoded default.');
+  }
+
   // 1. Config (global row)
   await db
     .insert(config)
@@ -163,20 +180,29 @@ export async function seed() {
   }
   console.log('Seeded categories');
 
-  // 6. Admin user
-  const adminPassword = process.env.ADMIN_PASSWORD || 'Admin@1234';
-  const hashedPassword = await bcrypt.hash(adminPassword, 10);
-  await db
-    .insert(users)
-    .values({
-      id: '00000000-0000-0000-0000-000000000002',
-      name: 'Abhishek',
-      password: hashedPassword,
-      role: 'admin',
-      isActive: true,
-    })
-    .onConflictDoNothing({ target: users.id });
-  console.log('Seeded admin user');
+  // 6. Admin user (dedupe by both id and case-insensitive name)
+  const existingUserRows = await db
+    .select({ id: users.id, name: users.name })
+    .from(users)
+    .catch(() => []);
+  const existingUserNames = new Set(existingUserRows.map((u: any) => u.name?.toLowerCase()));
+
+  if (!existingUserNames.has('abhishek')) {
+    const hashedPassword = await bcrypt.hash(adminPassword, 10);
+    await db
+      .insert(users)
+      .values({
+        id: '00000000-0000-0000-0000-000000000002',
+        name: 'Abhishek',
+        password: hashedPassword,
+        role: 'admin',
+        isActive: true,
+      })
+      .onConflictDoNothing({ target: users.id });
+    console.log('Seeded admin user');
+  } else {
+    console.log('Skipped admin user (already exists)');
+  }
 
   console.log('Database seeding completed successfully!');
 }
